@@ -6,6 +6,7 @@
 <title>どわーwツイッチ</title>
 <meta name="description" content="どわーwツイッチ — Twitch配信を弾幕コメント付きで見るオリジナルフロントエンド">
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'%3E%3Cdefs%3E%3ClinearGradient id='g' x1='0' y1='0' x2='1' y2='1'%3E%3Cstop offset='0' stop-color='%239146ff'/%3E%3Cstop offset='1' stop-color='%235e2b97'/%3E%3C/linearGradient%3E%3C/defs%3E%3Crect x='4' y='14' width='92' height='72' rx='22' fill='url(%23g)'/%3E%3Ctext x='50' y='66' font-size='44' font-weight='900' fill='white' text-anchor='middle' font-family='sans-serif'%3Ew%3C/text%3E%3C/svg%3E">
+<script src="/hls.min.js"></script>
 <style>
 :root{
   --bg:#0e0e10; --bg2:#141418; --surface:#1a1a1f; --surface2:#23232b;
@@ -214,6 +215,15 @@ h2.sec-title small{color:var(--muted);font-size:12px;font-weight:700}
 .player-shell{background:#000;border-radius:14px;overflow:hidden;position:relative;aspect-ratio:16/9;
   box-shadow:var(--shadow)}
 .player-shell iframe{width:100%;height:100%;border:none;display:block;background:#000}
+.player-shell video{width:100%;height:100%;display:block;background:#000}
+.hls-bar{position:absolute;left:0;right:0;bottom:0;z-index:5;display:flex;gap:8px;align-items:center;
+  padding:26px 12px 10px;background:linear-gradient(transparent,rgba(0,0,0,.75));color:#fff}
+.hls-bar button{color:#fff;font-weight:900;font-size:13px;padding:6px 10px;border-radius:8px;background:rgba(255,255,255,.14)}
+.hls-bar select{background:rgba(0,0,0,.6);color:#fff;border:1px solid rgba(255,255,255,.35);
+  border-radius:8px;padding:5px 6px;font-size:12.5px}
+.hls-bar input[type=range]{width:90px;accent-color:var(--accent)}
+.hls-msg{position:absolute;inset:0;z-index:4;display:flex;align-items:center;justify-content:center;
+  color:#fff;font-weight:800;font-size:14px;text-align:center;padding:20px;pointer-events:none}
 .player-shell .tw-embed{width:100%;height:100%}
 .player-shell .tw-embed iframe{width:100%;height:100%}
 #danmakuCanvas{position:absolute;inset:0;width:100%;height:100%;pointer-events:none;z-index:3}
@@ -412,6 +422,7 @@ let settings = Object.assign({
   theme:"dark", danmaku:true, danmakuSpeed:1, danmakuOpacity:.92,
   danmakuSize:1, ngWords:"", chatMode:"danmaku", // danmaku | chat | both | none
   // 接続サーバー切替（どわーw tube式。既定は全部「自動」=失敗したら次へ）
+  playerMode:"hls",        // hls(わかめtube式・自サーバー経由) | embed(公式)
   connPreset:"auto",       // auto | bypass | custom
   dataRoute:"auto",        // auto | gql | decapi | helix
   chatRoute:"auto",        // auto | direct | server
@@ -1147,7 +1158,12 @@ class Danmaku {
   }
 }
 
-/* ---------- ライブチャット受信（直接IRC WS / 自サーバー経由SSE） ---------- */
+/* ---------- ライブチャット受信 ----------
+   既定はわかめtube式: 自サーバーがTwitchチャットを溜めて、
+   ブラウザは自サーバーへ普通のHTTPS GET（ポーリング）するだけ。
+   Twitch系ホストやWebSocket/SSEがブロックされる回線でも、
+   自サーバーが開ける限りコメントが流れる。
+   ポーリング失敗→SSE中継→（直接固定なら）直接IRC WS の順に逃げる。 */
 class LiveChat {
   constructor(login, onMessage, onStatus){
     this.login = login.toLowerCase();
@@ -1158,17 +1174,53 @@ class LiveChat {
     this.closed = false;
     this.retry = 0;
     this.count = 0;
-    this.mode = settings.chatRoute === "server" ? "server" : "direct";
-    this.fellBack = false;   // 直接→自サーバー経由へ自動切替済みか
+    this.mode = settings.chatRoute === "direct" ? "direct" : "poll";
+    this.fellBack = false;   // 経路を自動切替済みか
     this.gotAny = false;     // 1件でも受信したか
     this.opened = false;
     this.failTimer = null;
     this.retryTimer = null;
+    this.pollTimer = null;
+    this.since = 0;
+    this.pollFails = 0;
   }
   connect(){
     if(this.closed) return;
-    if(this.mode === "server") this.connectServer();
+    if(this.mode === "poll") this.connectPoll();
+    else if(this.mode === "server") this.connectServer();
     else this.connectDirect();
+  }
+  async connectPoll(){
+    this.onStatus("チャット接続中…（自サーバー経由）");
+    const tick = async () => {
+      if(this.closed || this.mode !== "poll") return;
+      try{
+        const r = await fetch("/api/chat-poll?channel=" +
+          encodeURIComponent(this.login) + "&since=" + this.since,
+          {cache:"no-store"});
+        if(!r.ok) throw new Error("HTTP " + r.status);
+        const d = await r.json();
+        this.pollFails = 0;
+        this.retry = 0;
+        if(d.state === "receiving")
+          this.onStatus("弾幕受信中（自サーバー経由）");
+        else if(d.state === "reconnecting")
+          this.onStatus("自サーバー経由で再接続中…");
+        for(const m of (d.messages || [])) this.emit(m);
+        if(typeof d.seq === "number") this.since = d.seq;
+      }catch(e){
+        this.pollFails++;
+        if(this.pollFails >= 3 && !this.closed){
+          this.mode = "server";
+          this.onStatus("ポーリングが通らないみたい。SSE中継に自動切替した");
+          this.connectServer();
+          return;
+        }
+      }
+      if(!this.closed && this.mode === "poll")
+        this.pollTimer = setTimeout(tick, 1200);
+    };
+    tick();
   }
   emit(msg){
     this.count++; this.gotAny = true;
@@ -1229,11 +1281,11 @@ class LiveChat {
       return;
     }
     this.fellBack = true;
-    this.mode = "server";
+    this.mode = "poll";
     if(this.ws){ try{ this.ws.close(); }catch(e){} this.ws = null; }
     this.onStatus(`直接接続がブロックされてるみたい（${reason}）。自サーバー経由に自動切替した`);
     toast("チャットを自サーバー経由に自動切替した");
-    this.connectServer();
+    this.connectPoll();
   }
   connectServer(){
     this.onStatus("チャット接続中…（自サーバー経由）");
@@ -1277,6 +1329,7 @@ class LiveChat {
     this.closed = true;
     clearTimeout(this.failTimer);
     clearTimeout(this.retryTimer);
+    clearTimeout(this.pollTimer);
     if(this.ws){ try{ this.ws.close(); }catch(e){} this.ws = null; }
     if(this.es){ try{ this.es.close(); }catch(e){} this.es = null; }
   }
@@ -1287,6 +1340,7 @@ let activeDanmaku = null;
 let activeChat = null;
 let activeTimers = [];
 function teardownView(){
+  destroyHls();
   if(activeDanmaku){ activeDanmaku.destroy(); activeDanmaku = null; }
   if(activeChat){ activeChat.close(); activeChat = null; }
   activeTimers.forEach(t => clearInterval(t));
@@ -1335,6 +1389,110 @@ function chatModeBar(){
     `<button data-mode="${k}" class="${settings.chatMode === k ? "on" : ""}">${label}</button>`).join("")}</div>`;
 }
 
+/* ---------- わかめtube式HLSプレイヤー ----------
+   公式埋め込みを使わず、自サーバー経由のマニフェストを hls.js で再生。
+   コメント弾幕はこの上に重ねる。失敗したら公式埋め込みへ逃がす。 */
+let activeHls = null;
+function destroyHls(){
+  if(activeHls){ try{ activeHls.destroy(); }catch(e){} activeHls = null; }
+}
+function mountHls(shell, src, opts){
+  opts = opts || {};
+  destroyHls();
+  shell.querySelectorAll("iframe,video,.hls-bar,.hls-msg").forEach(el => el.remove());
+  const video = document.createElement("video");
+  video.playsInline = true;
+  video.autoplay = true;
+  if(opts.muted) video.muted = true;
+  const msg = document.createElement("div");
+  msg.className = "hls-msg";
+  msg.textContent = "読み込み中…（自サーバー経由）";
+  const bar = document.createElement("div");
+  bar.className = "hls-bar";
+  bar.innerHTML = `<button data-a="play">⏸</button>
+    ${opts.live ? "" : `<input type="range" data-a="seek" min="0" max="1000" value="0" style="flex:1;width:auto">`}
+    <input type="range" data-a="vol" min="0" max="1" step="0.05" value="0.8">
+    <select data-a="quality"><option value="-1">画質: 自動</option></select>
+    <span style="flex:1"></span>
+    <button data-a="live" style="display:${opts.live ? "" : "none"}">● LIVE</button>
+    <button data-a="fs">全画面</button>`;
+  shell.prepend(bar); shell.prepend(msg); shell.prepend(video);
+  const playBtn = bar.querySelector('[data-a="play"]');
+  playBtn.onclick = () => video.paused ? video.play() : video.pause();
+  video.onplay = () => playBtn.textContent = "⏸";
+  video.onpause = () => playBtn.textContent = "▶";
+  video.onplaying = () => msg.remove();
+  video.volume = 0.8;
+  const seekBar = bar.querySelector('[data-a="seek"]');
+  if(seekBar){
+    video.ontimeupdate = () => {
+      if(video.duration && document.activeElement !== seekBar)
+        seekBar.value = Math.round(video.currentTime / video.duration * 1000);
+    };
+    seekBar.oninput = () => {
+      if(video.duration) video.currentTime = seekBar.value / 1000 * video.duration;
+    };
+  }
+  bar.querySelector('[data-a="vol"]').oninput = e => {
+    video.volume = Number(e.target.value); video.muted = video.volume === 0;
+  };
+  bar.querySelector('[data-a="fs"]').onclick = () => {
+    if(shell.requestFullscreen) shell.requestFullscreen();
+  };
+  bar.querySelector('[data-a="live"]').onclick = () => {
+    if(video.seekable.length)
+      video.currentTime = video.seekable.end(video.seekable.length - 1) - 2;
+    video.play();
+  };
+  const fail = why => {
+    msg.textContent = "自前再生できなかった（" + why + "）。公式プレイヤーに切り替えるね";
+    if(opts.onFail) setTimeout(opts.onFail, 1200);
+  };
+  if(window.Hls && Hls.isSupported()){
+    const hls = new Hls({liveSyncDurationCount: 3});
+    activeHls = hls;
+    hls.loadSource(src);
+    hls.attachMedia(video);
+    hls.on(Hls.Events.MANIFEST_PARSED, () => {
+      const sel = bar.querySelector('[data-a="quality"]');
+      hls.levels.forEach((lv, i) => {
+        const o = document.createElement("option");
+        o.value = i;
+        o.textContent = (lv.height ? lv.height + "p" : Math.round(lv.bitrate / 1000) + "kbps")
+          + (lv.attrs && lv.attrs["FRAME-RATE"] ? Math.round(lv.attrs["FRAME-RATE"]) : "");
+        sel.appendChild(o);
+      });
+      sel.onchange = () => hls.currentLevel = Number(sel.value);
+      video.play().catch(() => { video.muted = true; video.play().catch(() => {}); });
+    });
+    let netRetries = 0;
+    hls.on(Hls.Events.ERROR, (ev, data) => {
+      if(!data.fatal) return;
+      if(data.type === Hls.ErrorTypes.NETWORK_ERROR && netRetries < 3){
+        netRetries++; hls.startLoad();
+      }else if(data.type === Hls.ErrorTypes.MEDIA_ERROR){
+        hls.recoverMediaError();
+      }else fail(data.details || data.type);
+    });
+  }else if(video.canPlayType("application/vnd.apple.mpegurl")){
+    video.src = src;
+    video.play().catch(() => { video.muted = true; video.play().catch(() => {}); });
+    video.onerror = () => fail("再生エラー");
+  }else{
+    fail("このブラウザはHLS再生に対応してない");
+  }
+  return video;
+}
+function mountEmbed(shell, src){
+  destroyHls();
+  shell.querySelectorAll("iframe,video,.hls-bar,.hls-msg").forEach(el => el.remove());
+  const f = document.createElement("iframe");
+  f.src = src;
+  f.allowFullscreen = true;
+  f.allow = "autoplay; fullscreen";
+  shell.prepend(f);
+}
+
 /* ---------- ライブ視聴 ---------- */
 async function viewWatch(main, params){
   const login = (params.get("login") || "").toLowerCase();
@@ -1342,12 +1500,14 @@ async function viewWatch(main, params){
   main.innerHTML = `<div class="watch-layout">
     <div>
       <div class="player-shell" id="playerShell">
-        <iframe src="https://player.twitch.tv/?channel=${encodeURIComponent(login)}&parent=${encodeURIComponent(parentHost())}&autoplay=true"
-          allowfullscreen allow="autoplay; fullscreen"></iframe>
         <canvas id="danmakuCanvas"></canvas>
         <div class="danmaku-status" id="dmStatus"></div>
       </div>
       <div class="mode-bar">
+        <div class="seg" id="playerModeSeg">
+          <button data-pm="hls" class="${settings.playerMode === "hls" ? "on" : ""}">自前再生（わかめtube式）</button>
+          <button data-pm="embed" class="${settings.playerMode === "embed" ? "on" : ""}">公式プレイヤー</button>
+        </div>
         ${chatModeBar()}
         <button class="btn" id="dmSetBtn">${ICONS.gear}弾幕設定</button>
         <button class="btn" id="connQuickBtn" title="接続サーバーを切り替える"></button>
@@ -1367,6 +1527,29 @@ async function viewWatch(main, params){
   activeDanmaku.start();
   bindDanmakuSettings(main);
   $("#dmSetBtn").onclick = () => $("#dmPanel").classList.toggle("show");
+
+  const shell = $("#playerShell");
+  function mountPlayer(){
+    $$("#playerModeSeg button").forEach(b =>
+      b.classList.toggle("on", b.dataset.pm === settings.playerMode));
+    if(settings.playerMode === "hls"){
+      mountHls(shell, "/api/hls?channel=" + encodeURIComponent(login), {
+        live: true,
+        onFail: () => { settings.playerMode = "embed"; saveSettings(); mountPlayer(); },
+      });
+    }else{
+      mountEmbed(shell, "https://player.twitch.tv/?channel=" +
+        encodeURIComponent(login) + "&parent=" +
+        encodeURIComponent(parentHost()) + "&autoplay=true");
+    }
+    // 弾幕キャンバスとステータスを最前面に戻す
+    shell.appendChild(canvas);
+    shell.appendChild($("#dmStatus"));
+  }
+  $$("#playerModeSeg button").forEach(b => b.onclick = () => {
+    settings.playerMode = b.dataset.pm; saveSettings(); mountPlayer();
+  });
+  mountPlayer();
 
   const statusEl = $("#dmStatus");
   let received = 0;
@@ -1619,6 +1802,10 @@ async function viewVod(main, params){
         <div class="danmaku-status" id="dmStatus">チャットリプレイ準備中…</div>
       </div>
       <div class="mode-bar">
+        <div class="seg" id="playerModeSeg">
+          <button data-pm="hls" class="${settings.playerMode === "hls" ? "on" : ""}">自前再生（わかめtube式）</button>
+          <button data-pm="embed" class="${settings.playerMode === "embed" ? "on" : ""}">公式プレイヤー</button>
+        </div>
         <button class="btn on" id="replayToggle">${ICONS.danmaku}チャットリプレイ弾幕</button>
         <button class="btn" id="dmSetBtn">${ICONS.gear}弾幕設定</button>
         <span class="source-note" id="replayNote"></span>
@@ -1825,21 +2012,48 @@ async function viewVod(main, params){
     }
   }
 
-  // プレイヤー設置（JS API優先、失敗したらiframe）
-  try{
-    await loadTwitchPlayerScript();
-    player = new window.Twitch.Player("twEmbed", {
-      video: id, parent: [parentHost()], autoplay: true, muted: false,
-    });
-    window.__vodPlayer = player;
-  }catch(e){
-    $("#twEmbed").innerHTML =
-      `<iframe src="https://player.twitch.tv/?video=v${id}&parent=${encodeURIComponent(parentHost())}&autoplay=true"
-         allowfullscreen allow="autoplay; fullscreen" style="width:100%;height:100%;border:none"></iframe>`;
-    const note = $("#replayNote");
-    note.dataset.locked = "1";
-    note.textContent = "プレイヤーJS APIが使えないため、弾幕同期とシークは制限される（映像は見れる）";
+  // プレイヤー設置（既定はわかめtube式HLS、失敗したら公式へ）
+  async function mountVodPlayer(){
+    $$("#playerModeSeg button").forEach(b =>
+      b.classList.toggle("on", b.dataset.pm === settings.playerMode));
+    const shell = $("#playerShell");
+    if(settings.playerMode === "hls"){
+      const video = mountHls(shell, "/api/hls?vod=" + encodeURIComponent(id), {
+        onFail: () => { settings.playerMode = "embed"; saveSettings(); mountVodPlayer(); },
+      });
+      player = {
+        getCurrentTime: () => video.currentTime,
+        seek: sec => { video.currentTime = sec; },
+        play: () => video.play(),
+      };
+    }else{
+      destroyHls();
+      shell.querySelectorAll("iframe,video,.hls-bar,.hls-msg").forEach(el => el.remove());
+      const holder = document.createElement("div");
+      holder.className = "tw-embed"; holder.id = "twEmbed";
+      shell.prepend(holder);
+      try{
+        await loadTwitchPlayerScript();
+        player = new window.Twitch.Player("twEmbed", {
+          video: id, parent: [parentHost()], autoplay: true, muted: false,
+        });
+        window.__vodPlayer = player;
+      }catch(e){
+        holder.innerHTML =
+          `<iframe src="https://player.twitch.tv/?video=v${id}&parent=${encodeURIComponent(parentHost())}&autoplay=true"
+             allowfullscreen allow="autoplay; fullscreen" style="width:100%;height:100%;border:none"></iframe>`;
+        const note = $("#replayNote");
+        note.dataset.locked = "1";
+        note.textContent = "プレイヤーJS APIが使えないため、弾幕同期とシークは制限される（映像は見れる）";
+      }
+    }
+    shell.appendChild(canvas);
+    shell.appendChild(statusEl);
   }
+  $$("#playerModeSeg button").forEach(b => b.onclick = () => {
+    settings.playerMode = b.dataset.pm; saveSettings(); mountVodPlayer();
+  });
+  await mountVodPlayer();
   fetchWindow(0);
   loadInfo();
 }
@@ -2059,7 +2273,7 @@ function viewSettings(main){
             .map(([k,l]) => `<button data-route="${k}" class="${settings.dataRoute === k ? "on" : ""}">${l}</button>`).join("")}
         </div></div>
       <div class="set-row"><label>チャット受信（弾幕）
-        <span class="sub">自動＝直接接続を試して、ブロックされてたら自サーバー経由に自動切替</span></label>
+        <span class="sub">自動＝わかめtube式に自サーバー経由で受信（Twitchへ直結しないのでブロック回線でも流れる）</span></label>
         <div class="seg small" id="chatRouteSeg">
           ${[["auto","自動"],["direct","直接接続"],["server","自サーバー経由"]]
             .map(([k,l]) => `<button data-route="${k}" class="${settings.chatRoute === k ? "on" : ""}">${l}</button>`).join("")}
@@ -2072,10 +2286,12 @@ function viewSettings(main){
         </div></div>
       <div class="conn-note">
         <b style="color:var(--text)">プレイヤーが真っ黒／ブロックされる場合</b><br>
-        映像そのものは公式埋め込み（player.twitch.tv）でしか再生できず、
-        このサイトのサーバー経由にすることはできない（代替の公式プレイヤーも無い）。
-        その場合は視聴ページの「本家で開く」からTwitch本体で見てね。
-        弾幕・サムネ・配信一覧は上の「ブロック回避」でこのサイト経由にできる。
+        既定の「自前再生（わかめtube式）」は公式埋め込みを使わず、
+        再生リストをこのサイトのサーバー経由で取って再生するので、
+        player.twitch.tv がブロックされる回線でも見れることが多い。
+        コメント弾幕も自サーバー経由で受信する。
+        それでもダメなら視聴ページで「公式プレイヤー」に切り替えるか、
+        「本家で開く」からTwitch本体で見てね。
         ${helixMode ? "" : "<br>公式Helix（サーバー3）を使うにはRenderの環境変数に TWITCH_CLIENT_ID / TWITCH_CLIENT_SECRET の登録が必要（手順はREADME）。"}
       </div>
       <div class="toolbar" style="margin-top:14px">
@@ -2200,21 +2416,14 @@ async function runConnTest(main){
     }));
     setRow("chatDirect", ok, ms);
   }
-  // 4) チャット自サーバー経由（SSEでstatusが来ればOK）
+  // 4) チャット自サーバー経由（わかめtube式ポーリングが返ればOK）
   {
-    const [ok, ms] = await timed(() => new Promise((resolve, reject) => {
-      const es = new EventSource("/api/chat-stream?channel=" +
-                                 encodeURIComponent(sampleLogin));
-      const timer = setTimeout(() => { es.close(); reject(new Error("timeout")); }, 9000);
-      const done = fn => ev => { clearTimeout(timer); es.close(); fn(); };
-      es.addEventListener("status", done(resolve));
-      es.addEventListener("chat", done(resolve));
-      es.onerror = () => {
-        if(es.readyState === EventSource.CLOSED){
-          clearTimeout(timer); reject(new Error("error"));
-        }
-      };
-    }));
+    const [ok, ms] = await timed(async () => {
+      const r = await fetch("/api/chat-poll?channel=" +
+        encodeURIComponent(sampleLogin) + "&since=0", {cache:"no-store"});
+      if(!r.ok) throw new Error("HTTP " + r.status);
+      await r.json();
+    });
     setRow("chatServer", ok, ms);
   }
   btn.disabled = false; btn.textContent = "接続テスト";

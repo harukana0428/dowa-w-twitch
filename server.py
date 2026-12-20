@@ -35,7 +35,9 @@ import re
 import secrets
 import socket
 import ssl
+import threading
 import time
+from collections import deque
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -381,6 +383,95 @@ def gql_clip(slug):
     if not c:
         raise UpstreamError("クリップが見つかりませんでした")
     return norm_clip(c)
+
+
+# ---------- わかめtube式 HLS 再生 ----------
+# 公式埋め込み(player.twitch.tv)を使わず、サーバー側で再生トークンを取り、
+# usher のマスタープレイリストを自サーバー経由で中継して hls.js で再生する。
+# マニフェストだけ中継し、映像セグメントは Twitch CDN から直接読む。
+# player.twitch.tv がブロックされる回線でも、自サーバーが開ければ再生できる。
+
+def playback_token(login="", vod_id=""):
+    q = ("query PlaybackAccessToken_Template($login:String!,$isLive:Boolean!,"
+         "$vodID:ID!,$isVod:Boolean!,$playerType:String!){"
+         "streamPlaybackAccessToken(channelName:$login,params:{platform:\"web\","
+         "playerBackend:\"mediaplayer\",playerType:$playerType})"
+         "@include(if:$isLive){value signature authorization{isForbidden}}"
+         "videoPlaybackAccessToken(id:$vodID,params:{platform:\"web\","
+         "playerBackend:\"mediaplayer\",playerType:$playerType})"
+         "@include(if:$isVod){value signature authorization{isForbidden}}}")
+    data = gql(q, {"login": login, "isLive": bool(login),
+                   "vodID": vod_id, "isVod": bool(vod_id),
+                   "playerType": "embed"})
+    t = (data.get("streamPlaybackAccessToken")
+         or data.get("videoPlaybackAccessToken") or {})
+    if not t.get("value") or not t.get("signature") or \
+            (t.get("authorization") or {}).get("isForbidden"):
+        raise UpstreamError("再生トークンを取得できませんでした"
+                            "（オフライン・限定配信の可能性）")
+    return t
+
+
+def usher_url(login="", vod_id=""):
+    t = playback_token(login, vod_id)
+    live = bool(login)
+    path = (f"api/v2/channel/hls/{login}" if live else f"vod/v2/{vod_id}")
+    params = {
+        "platform": "web", "p": str(secrets.randbelow(999999)),
+        "allow_source": "true", "allow_audio_only": "true",
+        "playlist_include_framerate": "true", "multigroup_video": "false",
+        "supported_codecs": "h264",
+    }
+    if live:
+        params.update({"sig": t["signature"], "token": t["value"],
+                       "fast_bread": "true"})
+    else:
+        params.update({"nauthsig": t["signature"], "nauth": t["value"]})
+    return (f"https://usher.ttvnw.net/{path}.m3u8?"
+            + urllib.parse.urlencode(params))
+
+
+def hls_host_ok(host):
+    return host == "usher.ttvnw.net" or host.endswith(".ttvnw.net")
+
+
+def fetch_manifest(url):
+    """マニフェスト(m3u8)だけ取得して、URLを書き換えて返す。
+
+    variantプレイリストへの参照は自サーバーの /api/hls-proxy 経由にし、
+    セグメント等の参照は絶対URL化して CDN から直接読ませる。
+    """
+    parsed = urllib.parse.urlparse(url)
+    if parsed.scheme != "https" or not hls_host_ok(parsed.hostname or ""):
+        raise ValueError("許可されていない再生URLです")
+    req = urllib.request.Request(url, headers={"User-Agent": UA})
+    with urllib.request.urlopen(req, timeout=15) as res:
+        text = res.read(2_000_000).decode("utf-8", "replace")
+        final_url = res.geturl()
+    if "#EXTM3U" not in text[:200]:
+        raise UpstreamError("再生リストを取得できませんでした")
+    out = []
+    for line in text.splitlines():
+        stripped = line.strip()
+        if not stripped:
+            continue
+        if stripped.startswith("#"):
+            # URI="..." 属性（EXT-X-MEDIA / EXT-X-MAP / EXT-X-KEY 等）
+            def fix_uri(m):
+                abs_url = urllib.parse.urljoin(final_url, m.group(1))
+                if ".m3u8" in abs_url:
+                    return ('URI="/api/hls-proxy?u='
+                            + urllib.parse.quote(abs_url, safe="") + '"')
+                return f'URI="{abs_url}"'
+            out.append(re.sub(r'URI="([^"]+)"', fix_uri, stripped))
+        else:
+            abs_url = urllib.parse.urljoin(final_url, stripped)
+            if ".m3u8" in abs_url:
+                out.append("/api/hls-proxy?u="
+                           + urllib.parse.quote(abs_url, safe=""))
+            else:
+                out.append(abs_url)
+    return "\n".join(out) + "\n"
 
 
 def gql_video_comments(video_id, offset):
@@ -1243,6 +1334,95 @@ class ChatWS:
 
 # ---------- 認証（前作と同じ共通パスワード方式） ----------
 
+class ChatHub:
+    """わかめtube式コメント中継。
+
+    サーバー側でTwitch IRCへ匿名接続し続け、受信コメントを
+    チャンネルごとのリングバッファに溜める。ブラウザは自サーバーの
+    /api/chat-poll へ普通のHTTPS GETを繰り返すだけなので、
+    Twitch系ホストやWebSocket/SSEがブロックされる回線でも、
+    自サーバー（onrender.com等）が開ける限りコメントが流れる。
+    誰もポーリングしなくなったら上流接続を閉じる。
+    """
+
+    IDLE_LIMIT = 120  # 秒。これ以上ポーリングが無ければ上流を切る
+
+    def __init__(self):
+        self.lock = threading.Lock()
+        self.channels = {}  # login -> dict(msgs, seq, last_poll, state)
+
+    def poll(self, login, since):
+        now = time.time()
+        with self.lock:
+            ch = self.channels.get(login)
+            if ch is None:
+                ch = {"msgs": deque(maxlen=600), "seq": 0,
+                      "last_poll": now, "state": "connecting"}
+                self.channels[login] = ch
+                threading.Thread(target=self._run, args=(login,),
+                                 daemon=True).start()
+            ch["last_poll"] = now
+            msgs = [m for m in ch["msgs"] if m["seq"] > since]
+            return {"seq": ch["seq"], "state": ch["state"],
+                    "messages": msgs[-200:]}
+
+    def _run(self, login):
+        attempt = 0
+        while True:
+            with self.lock:
+                ch = self.channels.get(login)
+                if ch is None or time.time() - ch["last_poll"] > self.IDLE_LIMIT:
+                    self.channels.pop(login, None)
+                    return
+            sock = None
+            try:
+                sock = ChatWS(login)
+                attempt = 0
+                with self.lock:
+                    if login in self.channels:
+                        self.channels[login]["state"] = "receiving"
+                while True:
+                    with self.lock:
+                        ch = self.channels.get(login)
+                        if ch is None or \
+                                time.time() - ch["last_poll"] > self.IDLE_LIMIT:
+                            self.channels.pop(login, None)
+                            return
+                    text = sock.recv_text()
+                    if not text:
+                        continue
+                    for line in text.split("\r\n"):
+                        if not line:
+                            continue
+                        if line.startswith("PING"):
+                            sock.send_text("PONG :tmi.twitch.tv")
+                            continue
+                        msg = parse_irc_privmsg(line)
+                        if msg:
+                            with self.lock:
+                                ch = self.channels.get(login)
+                                if ch is None:
+                                    return
+                                ch["seq"] += 1
+                                msg = dict(msg, seq=ch["seq"])
+                                ch["msgs"].append(msg)
+            except Exception:  # noqa: BLE001
+                attempt += 1
+                with self.lock:
+                    if login in self.channels:
+                        self.channels[login]["state"] = "reconnecting"
+                time.sleep(min(15, 2 * attempt))
+            finally:
+                if sock is not None:
+                    try:
+                        sock.close()
+                    except Exception:
+                        pass
+
+
+CHAT_HUB = ChatHub()
+
+
 def make_token(remember):
     exp = int(time.time()) + (60 * 60 * 24 * 30 if remember else 60 * 60 * 12)
     payload = f"{exp}.{secrets.token_hex(8)}"
@@ -1299,6 +1479,16 @@ class Handler(BaseHTTPRequestHandler):
         try:
             if path in ("/", "/index.html"):
                 return self.serve_index()
+            if path == "/hls.min.js":
+                body = (BASE / "hls.min.js").read_bytes()
+                self.send_response(200)
+                self.send_header("Content-Type",
+                                 "application/javascript; charset=utf-8")
+                self.send_header("Content-Length", str(len(body)))
+                self.send_header("Cache-Control", "public, max-age=86400")
+                self.end_headers()
+                self.wfile.write(body)
+                return
             if path == "/healthz":
                 return self.send_json({"ok": True, "app": "dowa-w-twitch",
                                        "helix": HELIX_ENABLED})
@@ -1370,6 +1560,27 @@ class Handler(BaseHTTPRequestHandler):
             if not LOGIN_RE.match(login):
                 raise ValueError("チャンネル名が不正です")
             return self.serve_chat_stream(login)
+        if path == "/api/hls":
+            # わかめtube式: トークン取得→マスタープレイリストを中継
+            login = q("channel", "").strip().lower()
+            vod_id = q("vod", "").strip()
+            if login and LOGIN_RE.match(login):
+                return self.serve_manifest(usher_url(login=login))
+            if vod_id and re.fullmatch(r"\d{1,20}", vod_id):
+                return self.serve_manifest(usher_url(vod_id=vod_id))
+            raise ValueError("チャンネル名かVOD IDが不正です")
+        if path == "/api/hls-proxy":
+            return self.serve_manifest(q("u", ""))
+        if path == "/api/chat-poll":
+            # わかめtube式: 自サーバーが溜めたコメントを普通のGETで返す
+            login = q("channel", "").strip().lower()
+            if not LOGIN_RE.match(login):
+                raise ValueError("チャンネル名が不正です")
+            try:
+                since = max(0, int(q("since", "0")))
+            except ValueError:
+                since = 0
+            return self.send_json(CHAT_HUB.poll(login, since))
         m = re.fullmatch(r"/api/channel/([a-z0-9_]{1,30})", path)
         if m:
             return self.send_json(api_channel(m.group(1), route))
@@ -1396,6 +1607,15 @@ class Handler(BaseHTTPRequestHandler):
         if m:
             return self.send_json(api_clip(m.group(1), route))
         return self.send_json({"error": "not found"}, 404)
+
+    def serve_manifest(self, url):
+        body = fetch_manifest(url).encode()
+        self.send_response(200)
+        self.send_header("Content-Type", "application/vnd.apple.mpegurl")
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("Cache-Control", "no-cache")
+        self.end_headers()
+        self.wfile.write(body)
 
     def serve_image(self, url):
         ctype, body = fetch_image(url)
