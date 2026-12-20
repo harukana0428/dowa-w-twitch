@@ -1632,7 +1632,7 @@ async function viewWatch(main, params){
              ${s.game ? ` ・ <a href="#/category?id=${encodeURIComponent(s.gameId)}&name=${encodeURIComponent(s.game)}" style="color:var(--accent2)">${esc(s.game)}</a>` : ""}
              ${s.startedAt ? " ・ " + fmtElapsed(s.startedAt) + "経過" : ""}`
           : "配信が始まったらここでそのまま見れる。アーカイブはチャンネルページから。"}
-          <br><span style="font-size:12px">再生は公式埋め込み（広告は消せない）/ データ取得: ${esc(ch.source || "")}</span></div>
+          <br><span style="font-size:12px">再生は自前HLS（わかめtube式・自サーバー経由）/ データ取得: ${esc(ch.source || "")}</span></div>
         <div class="owner-row">
           <img class="av" src="${esc(ch.avatar)}" alt="" data-channel="${esc(login)}" onerror="this.style.visibility='hidden'">
           <div>
@@ -1992,7 +1992,7 @@ async function viewVod(main, params){
         <div class="watch-title">${esc(v.title)}</div>
         <div class="watch-meta">再生 <b>${fmtNum(v.views)}回</b> ・ ${fmtDate(v.publishedAt)}
           ${v.duration ? " ・ " + fmtDur(v.duration) : ""}${v.game ? " ・ " + esc(v.game) : ""}
-          <br><span style="font-size:12px">再生は公式埋め込み / データ取得: ${esc(data.source || "")}</span></div>
+          <br><span style="font-size:12px">再生は自前HLS（わかめtube式・自サーバー経由）/ データ取得: ${esc(data.source || "")}</span></div>
         <div class="owner-row">
           <img class="av" src="${esc(v.ownerAvatar || "")}" alt="" data-channel="${esc(v.ownerLogin)}" onerror="this.style.visibility='hidden'">
           <div>
