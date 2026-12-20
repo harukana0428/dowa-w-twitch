@@ -17,18 +17,24 @@
 
 再生は公式埋め込みプレイヤー（フロント側 iframe）。
 ライブ弾幕はフロントが Twitch IRC WebSocket へ匿名接続して受信する。
+スマホ等で Twitch 系ホストがブロックされる環境向けに、設定で接続経路を
+切り替えられる（データ取得経路の固定 / チャットを自サーバー経由SSE中継 /
+サムネイル・アイコンを自サーバー経由プロキシ）。
 VODチャットリプレイは GraphQL の video.comments（offset指定）で取得する。
   ※ cursorページングは integrity check で弾かれるため offset 方式のみ。
 
 起動:  python3 server.py            （PORT環境変数、既定 8000）
 パスワード: 環境変数 DOWA_PASSWORD（未設定時の初期値は README 参照）
 """
+import base64
 import hashlib
 import hmac
 import json
 import os
 import re
 import secrets
+import socket
+import ssl
 import time
 import urllib.error
 import urllib.parse
@@ -418,7 +424,13 @@ def gql_video_comments(video_id, offset):
     }
 
 
-def api_video_heatmap(video_id, duration):
+def api_video_heatmap(video_id, duration, route="auto"):
+    route = norm_route(route)
+    if route in ("helix", "decapi"):
+        raise UpstreamError(
+            "コメント密度ヒートマップは公開GraphQLでしか取得できません。"
+            "設定でデータ取得を「自動」か「公開GraphQL固定」に"
+            "切り替えると表示されます")
     """コメント密度ヒートマップ。区間ごとに offset サンプリングする。"""
     duration = int(duration or 0)
     if duration <= 0:
@@ -733,9 +745,38 @@ def helix_clip(slug):
 
 # ---------- 優先順位つきAPI ----------
 
-def with_fallback(helix_fn, gql_fn, label):
-    """Helix優先、失敗したらGraphQL。どちらで取れたか source に明記する。"""
-    if HELIX_ENABLED:
+ROUTES = ("auto", "gql", "decapi", "helix")
+
+
+def norm_route(route):
+    route = (route or "auto").strip().lower()
+    return route if route in ROUTES else "auto"
+
+
+def with_fallback(helix_fn, gql_fn, label, route="auto"):
+    """経路設定に従って取得し、どちらで取れたか source に明記する。
+
+    auto: Helix優先→GraphQL / gql: GraphQL固定 / helix: Helix固定
+    （キー未設定ならその旨エラー）/ decapi: ここでは扱わず呼び出し側で処理。
+    """
+    route = norm_route(route)
+    if route == "helix":
+        if not HELIX_ENABLED:
+            raise UpstreamError(
+                "公式Helix固定に設定されていますが、サーバーに "
+                "TWITCH_CLIENT_ID / TWITCH_CLIENT_SECRET が未設定です。"
+                "設定で「自動」か「公開GraphQL固定」に戻すか、"
+                "READMEの手順でキーを登録してください")
+        try:
+            result = helix_fn()
+        except UpstreamError:
+            raise
+        except Exception as e:
+            raise UpstreamError(f"{label}の取得に失敗しました"
+                                f"（Helix固定・{type(e).__name__}）")
+        result["source"] = "公式Helix API（固定）"
+        return result
+    if route == "auto" and HELIX_ENABLED:
         try:
             result = helix_fn()
             result["source"] = "公式Helix API"
@@ -748,39 +789,70 @@ def with_fallback(helix_fn, gql_fn, label):
         raise
     except Exception as e:
         raise UpstreamError(f"{label}の取得に失敗しました（{type(e).__name__}）")
-    result["source"] = ("公開GraphQL（キー無しフォールバック）"
-                        if not HELIX_ENABLED else
-                        "公開GraphQL（Helix失敗のため代替）")
+    if route == "gql":
+        result["source"] = "公開GraphQL（固定）"
+    else:
+        result["source"] = ("公開GraphQL（キー無しフォールバック）"
+                            if not HELIX_ENABLED else
+                            "公開GraphQL（Helix失敗のため代替）")
     return result
 
 
-def api_streams(category_id="", cursor=""):
-    key = f"streams:{category_id}:{cursor}"
+def decapi_unavailable(label):
+    """decapi優先では取れない項目を、空＋正直な注記で返す。"""
+    return {"items": [], "cursor": "", "hasNext": False, "category": None,
+            "channels": [], "categories": [],
+            "source": "decapi.me優先（ライブ判定のみ）",
+            "note": f"decapi優先では{label}を取得できません。"
+                    "設定でデータ取得を「自動」か「公開GraphQL固定」に"
+                    "切り替えてください"}
+
+
+def api_streams(category_id="", cursor="", route="auto"):
+    route = norm_route(route)
+    key = f"streams:{route}:{category_id}:{cursor}"
     cached = cache_get(key)
     if cached:
         return cached
-    result = with_fallback(
-        lambda: helix_streams(category_id, cursor),
-        lambda: gql_streams(category_id=category_id, cursor=cursor),
-        "配信一覧")
+    if route == "decapi":
+        result = decapi_unavailable("配信一覧")
+    else:
+        result = with_fallback(
+            lambda: helix_streams(category_id, cursor),
+            lambda: gql_streams(category_id=category_id, cursor=cursor),
+            "配信一覧", route)
     result["helix"] = HELIX_ENABLED
     cache_set(key, result, 45)
     return result
 
 
-def api_users(logins):
+def api_users(logins, route="auto"):
+    route = norm_route(route)
     logins = [l for l in logins if LOGIN_RE.match(l)][:30]
     if not logins:
         raise ValueError("ログイン名が不正です")
-    key = "users:" + ",".join(sorted(logins))
+    key = f"users:{route}:" + ",".join(sorted(logins))
     cached = cache_get(key)
     if cached:
         return cached
+    if route == "decapi":
+        items = []
+        with ThreadPoolExecutor(max_workers=8) as pool:
+            items = list(pool.map(lambda l: _safe_decapi(l), logins))
+        result = {"items": items,
+                  "source": "decapi.me（ライブ判定のみ・優先設定）",
+                  "note": "decapi優先のため、アイコン・フォロワー数・"
+                          "サムネイルは取得できません"}
+        result["helix"] = HELIX_ENABLED
+        cache_set(key, result, 45)
+        return result
     try:
         result = with_fallback(lambda: {"items": helix_users(logins)},
                                lambda: {"items": gql_users(logins)},
-                               "チャンネル情報")
+                               "チャンネル情報", route)
     except UpstreamError:
+        if route in ("gql", "helix"):
+            raise
         # 最終フォールバック: decapi.me でライブ判定だけ返す
         items = []
         with ThreadPoolExecutor(max_workers=8) as pool:
@@ -802,12 +874,13 @@ def _safe_decapi(login):
                 "stream": None, "unknown": True}
 
 
-def api_home():
-    key = "home"
+def api_home(route="auto"):
+    route = norm_route(route)
+    key = f"home:{route}"
     cached = cache_get(key)
     if cached:
         return cached
-    members = api_users([m["login"] for m in DOROKUSA])["items"]
+    members = api_users([m["login"] for m in DOROKUSA], route)["items"]
     by_login = {m["login"]: m for m in members}
     dorokusa = []
     for m in DOROKUSA:
@@ -819,46 +892,51 @@ def api_home():
     # 配信中を先に（視聴者数順）、オフラインは後ろ
     dorokusa.sort(key=lambda m: (0, -(m["stream"]["viewers"] or 0))
                   if m.get("stream") else (1, 0))
-    streams = api_streams()
+    streams = api_streams(route=route)
     result = {
         "dorokusa": dorokusa,
         "streams": streams["items"],
         "cursor": streams["cursor"], "hasNext": streams["hasNext"],
         "source": streams["source"], "helix": HELIX_ENABLED,
+        "note": streams.get("note", ""),
     }
     cache_set(key, result, 45)
     return result
 
 
-def api_search(q):
+def api_search(q, route="auto"):
+    route = norm_route(route)
     q = q.strip()
     if not q:
         raise ValueError("検索ワードが空です")
-    key = f"search:{q}"
+    key = f"search:{route}:{q}"
     cached = cache_get(key)
     if cached:
         return cached
-    result = with_fallback(lambda: helix_search(q),
-                           lambda: gql_search(q), "検索")
+    result = (decapi_unavailable("検索") if route == "decapi" else
+              with_fallback(lambda: helix_search(q),
+                            lambda: gql_search(q), "検索", route))
     result["helix"] = HELIX_ENABLED
     cache_set(key, result, 120)
     return result
 
 
-def api_categories(cursor=""):
-    key = f"categories:{cursor}"
+def api_categories(cursor="", route="auto"):
+    route = norm_route(route)
+    key = f"categories:{route}:{cursor}"
     cached = cache_get(key)
     if cached:
         return cached
-    result = with_fallback(lambda: helix_categories(cursor),
-                           lambda: gql_categories(cursor), "カテゴリ")
+    result = (decapi_unavailable("カテゴリ一覧") if route == "decapi" else
+              with_fallback(lambda: helix_categories(cursor),
+                            lambda: gql_categories(cursor), "カテゴリ", route))
     result["helix"] = HELIX_ENABLED
     cache_set(key, result, 300)
     return result
 
 
-def api_channel(login):
-    result = api_users([login])
+def api_channel(login, route="auto"):
+    result = api_users([login], route)
     item = result["items"][0]
     if item.get("notFound"):
         raise UpstreamError("チャンネルが見つかりませんでした")
@@ -868,56 +946,78 @@ def api_channel(login):
     return item
 
 
-def api_channel_videos(login, cursor=""):
-    key = f"videos:{login}:{cursor}"
+def api_channel_videos(login, cursor="", route="auto"):
+    route = norm_route(route)
+    key = f"videos:{route}:{login}:{cursor}"
     cached = cache_get(key)
     if cached:
         return cached
-    result = with_fallback(lambda: helix_channel_videos(login, cursor),
-                           lambda: gql_channel_videos(login, cursor),
-                           "VOD一覧")
+    result = (decapi_unavailable("VOD一覧") if route == "decapi" else
+              with_fallback(lambda: helix_channel_videos(login, cursor),
+                            lambda: gql_channel_videos(login, cursor),
+                            "VOD一覧", route))
     cache_set(key, result, 180)
     return result
 
 
-def api_channel_clips(login, period="week", cursor=""):
+def api_channel_clips(login, period="week", cursor="", route="auto"):
+    route = norm_route(route)
     if period not in CLIP_PERIODS:
         period = "week"
-    key = f"clips:{login}:{period}:{cursor}"
+    key = f"clips:{route}:{login}:{period}:{cursor}"
     cached = cache_get(key)
     if cached:
         return cached
-    result = with_fallback(lambda: helix_channel_clips(login, period, cursor),
-                           lambda: gql_channel_clips(login, period, cursor),
-                           "クリップ一覧")
+    result = (decapi_unavailable("クリップ一覧") if route == "decapi" else
+              with_fallback(lambda: helix_channel_clips(login, period, cursor),
+                            lambda: gql_channel_clips(login, period, cursor),
+                            "クリップ一覧", route))
     cache_set(key, result, 180)
     return result
 
 
-def api_video(video_id):
-    key = f"video:{video_id}"
+def api_video(video_id, route="auto"):
+    route = norm_route(route)
+    key = f"video:{route}:{video_id}"
     cached = cache_get(key)
     if cached:
         return cached
+    if route == "decapi":
+        raise UpstreamError("decapi優先ではVOD情報を取得できません。"
+                            "設定でデータ取得を「自動」か"
+                            "「公開GraphQL固定」に切り替えてください")
     result = with_fallback(lambda: {"item": helix_video(video_id)},
-                           lambda: {"item": gql_video(video_id)}, "VOD情報")
+                           lambda: {"item": gql_video(video_id)}, "VOD情報",
+                           route)
     cache_set(key, result, 300)
     return result
 
 
-def api_clip(slug):
-    key = f"clip:{slug}"
+def api_clip(slug, route="auto"):
+    route = norm_route(route)
+    key = f"clip:{route}:{slug}"
     cached = cache_get(key)
     if cached:
         return cached
+    if route == "decapi":
+        raise UpstreamError("decapi優先ではクリップ情報を取得できません。"
+                            "設定でデータ取得を「自動」か"
+                            "「公開GraphQL固定」に切り替えてください")
     result = with_fallback(lambda: {"item": helix_clip(slug)},
-                           lambda: {"item": gql_clip(slug)}, "クリップ情報")
+                           lambda: {"item": gql_clip(slug)}, "クリップ情報",
+                           route)
     cache_set(key, result, 300)
     return result
 
 
-def api_video_comments(video_id, offset):
-    # チャットリプレイはHelixに無いためGraphQLのみ（正直にsourceへ明記）
+def api_video_comments(video_id, offset, route="auto"):
+    route = norm_route(route)
+    # チャットリプレイはHelix/decapiに無いためGraphQLのみ（正直に明記）
+    if route in ("helix", "decapi"):
+        raise UpstreamError(
+            "チャットリプレイは公開GraphQLでしか取得できません。"
+            "設定でデータ取得を「自動」か「公開GraphQL固定」に"
+            "切り替えると表示されます")
     offset = max(0, int(offset or 0))
     key = f"vcomments:{video_id}:{offset // 10}"
     cached = cache_get(key)
@@ -933,6 +1033,212 @@ def api_video_comments(video_id, offset):
     result["source"] = "公開GraphQL video.comments（offset方式）"
     cache_set(key, result, 600)
     return result
+
+
+
+# ---------- 画像プロキシ（サムネイル/アイコンを自サーバー経由に） ----------
+
+IMG_HOSTS = ("static-cdn.jtvnw.net", "vod-secure.twitch.tv",
+             "clips-media-assets2.twitch.tv")
+IMG_MAX_BYTES = 6 * 1024 * 1024
+
+
+def img_host_ok(host):
+    host = (host or "").lower()
+    return host in IMG_HOSTS or host.endswith(".jtvnw.net")
+
+
+class _ImgRedirectHandler(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        host = urllib.parse.urlparse(newurl).hostname or ""
+        if not img_host_ok(host):
+            raise UpstreamError("許可されていない画像ホストへの"
+                                "リダイレクトです")
+        return super().redirect_request(req, fp, code, msg, headers, newurl)
+
+
+def fetch_image(url):
+    parsed = urllib.parse.urlparse(url or "")
+    if parsed.scheme != "https" or not img_host_ok(parsed.hostname):
+        raise ValueError("許可されていない画像URLです"
+                         "（Twitchの画像ホストのみ経由できます）")
+    req = urllib.request.Request(url, headers={"User-Agent": UA,
+                                               "Accept": "image/*"})
+    opener = urllib.request.build_opener(_ImgRedirectHandler)
+    with opener.open(req, timeout=15) as res:
+        ctype = (res.headers.get("Content-Type") or "").split(";")[0].strip()
+        if not ctype.startswith("image/"):
+            raise UpstreamError(f"画像ではない応答です（{ctype or '不明'}）")
+        body = res.read(IMG_MAX_BYTES + 1)
+        if len(body) > IMG_MAX_BYTES:
+            raise UpstreamError("画像が大きすぎます")
+        return ctype, body
+
+
+# ---------- チャット中継（自サーバー経由SSE） ----------
+
+IRC_HOST = "irc-ws.chat.twitch.tv"
+IRC_PORT = 443
+PRIVMSG_RE = re.compile(r"^(?:@([^ ]+) )?:([^!]+)![^ ]+ PRIVMSG #[^ ]+ :(.*)$")
+
+
+def _irc_unescape(value):
+    return (value.replace("\\s", " ").replace("\\:", ";")
+            .replace("\\\\", "\\"))
+
+
+def parse_irc_privmsg(line):
+    m = PRIVMSG_RE.match(line)
+    if not m:
+        return None
+    tags = {}
+    if m.group(1):
+        for kv in m.group(1).split(";"):
+            i = kv.find("=")
+            if i > 0:
+                tags[kv[:i]] = _irc_unescape(kv[i + 1:])
+    return {"name": tags.get("display-name") or m.group(2),
+            "text": m.group(3), "color": tags.get("color") or ""}
+
+
+class ChatWS:
+    """wss://irc-ws.chat.twitch.tv:443 への最小WebSocketクライアント。
+
+    標準ライブラリのみ。443番なので、6697番の素のIRCより
+    フィルタに塞がれにくい。環境変数 https_proxy があれば
+    HTTP CONNECT トンネル経由でつなぐ（Render本番では通常なし）。
+    """
+
+    def __init__(self, login):
+        raw = self._tcp_connect()
+        ctx = ssl.create_default_context()
+        self.sock = ctx.wrap_socket(raw, server_hostname=IRC_HOST)
+        self.sock.settimeout(10)
+        key = base64.b64encode(secrets.token_bytes(16)).decode()
+        self.sock.sendall((
+            f"GET / HTTP/1.1\r\nHost: {IRC_HOST}\r\n"
+            "Upgrade: websocket\r\nConnection: Upgrade\r\n"
+            f"Sec-WebSocket-Key: {key}\r\nSec-WebSocket-Version: 13\r\n"
+            "Origin: https://www.twitch.tv\r\n\r\n").encode())
+        buf = b""
+        while b"\r\n\r\n" not in buf:
+            chunk = self.sock.recv(4096)
+            if not chunk:
+                raise ConnectionError("WebSocketハンドシェイク失敗")
+            buf += chunk
+        head, self.buf = buf.split(b"\r\n\r\n", 1)
+        if b" 101" not in head.split(b"\r\n")[0]:
+            raise ConnectionError("WebSocket接続を拒否されました: " +
+                                  head.split(b"\r\n")[0].decode(
+                                      "utf-8", "replace")[:80])
+        self.sock.settimeout(5)
+        self.frag = b""
+        nick = "justinfan" + str(secrets.randbelow(89999) + 10000)
+        self.send_text("CAP REQ :twitch.tv/tags twitch.tv/commands")
+        self.send_text("PASS SCHMOOPIIE")
+        self.send_text(f"NICK {nick}")
+        self.send_text(f"JOIN #{login}")
+
+    @staticmethod
+    def _tcp_connect():
+        proxy = os.environ.get("https_proxy") or os.environ.get("HTTPS_PROXY")
+        if proxy:
+            u = urllib.parse.urlparse(proxy)
+            if u.hostname:
+                sock = socket.create_connection((u.hostname, u.port or 3128),
+                                                timeout=12)
+                lines = [f"CONNECT {IRC_HOST}:{IRC_PORT} HTTP/1.1",
+                         f"Host: {IRC_HOST}:{IRC_PORT}"]
+                if u.username:
+                    cred = f"{urllib.parse.unquote(u.username)}:" \
+                           f"{urllib.parse.unquote(u.password or '')}"
+                    lines.append("Proxy-Authorization: Basic " +
+                                 base64.b64encode(cred.encode()).decode())
+                sock.sendall(("\r\n".join(lines) + "\r\n\r\n").encode())
+                resp = b""
+                sock.settimeout(12)
+                while b"\r\n\r\n" not in resp:
+                    chunk = sock.recv(4096)
+                    if not chunk:
+                        raise ConnectionError("プロキシ接続失敗")
+                    resp += chunk
+                if b" 200" not in resp.split(b"\r\n")[0]:
+                    raise ConnectionError("プロキシCONNECT拒否: " +
+                                          resp.split(b"\r\n")[0].decode(
+                                              "utf-8", "replace")[:80])
+                return sock
+        return socket.create_connection((IRC_HOST, IRC_PORT), timeout=12)
+
+    def send_text(self, text):
+        payload = text.encode()
+        mask = secrets.token_bytes(4)
+        masked = bytes(b ^ mask[i % 4] for i, b in enumerate(payload))
+        n = len(payload)
+        if n < 126:
+            head = bytes([0x81, 0x80 | n])
+        elif n < 65536:
+            head = bytes([0x81, 0x80 | 126]) + n.to_bytes(2, "big")
+        else:
+            head = bytes([0x81, 0x80 | 127]) + n.to_bytes(8, "big")
+        self.sock.sendall(head + mask + masked)
+
+    def _send_frame(self, opcode, payload=b""):
+        mask = secrets.token_bytes(4)
+        masked = bytes(b ^ mask[i % 4] for i, b in enumerate(payload))
+        self.sock.sendall(bytes([0x80 | opcode, 0x80 | len(payload)]) +
+                          mask + masked)
+
+    def _read_exact(self, n):
+        while len(self.buf) < n:
+            chunk = self.sock.recv(65536)
+            if not chunk:
+                raise ConnectionError("チャット接続が閉じられました")
+            self.buf += chunk
+        out, self.buf = self.buf[:n], self.buf[n:]
+        return out
+
+    def recv_text(self):
+        """テキストメッセージを1件返す。タイムアウト時は None。"""
+        while True:
+            try:
+                head = self._read_exact(2)
+            except socket.timeout:
+                return None
+            fin = head[0] & 0x80
+            opcode = head[0] & 0x0F
+            masked = head[1] & 0x80
+            length = head[1] & 0x7F
+            if length == 126:
+                length = int.from_bytes(self._read_exact(2), "big")
+            elif length == 127:
+                length = int.from_bytes(self._read_exact(8), "big")
+            mask = self._read_exact(4) if masked else None
+            payload = self._read_exact(length) if length else b""
+            if mask:
+                payload = bytes(b ^ mask[i % 4]
+                                for i, b in enumerate(payload))
+            if opcode == 0x9:      # ping -> pong
+                self._send_frame(0xA, payload)
+                continue
+            if opcode == 0x8:      # close
+                raise ConnectionError("チャット接続が閉じられました")
+            if opcode in (0x1, 0x2, 0x0):
+                self.frag += payload
+                if fin:
+                    text = self.frag.decode("utf-8", "replace")
+                    self.frag = b""
+                    return text
+            # その他（pong等）は読み捨て
+
+    def close(self):
+        try:
+            self._send_frame(0x8)
+        except Exception:
+            pass
+        try:
+            self.sock.close()
+        except Exception:
+            pass
 
 
 # ---------- 認証（前作と同じ共通パスワード方式） ----------
@@ -1039,47 +1345,131 @@ class Handler(BaseHTTPRequestHandler):
         def q(name, default=""):
             return (qs.get(name) or [default])[0]
 
+        # データ取得サーバー切替（どわーw tube式: 自動=順に試して失敗したら次）
+        route = norm_route(self.headers.get("X-Dowa-Route") or q("route", ""))
         if path == "/api/home":
-            return self.send_json(api_home())
+            return self.send_json(api_home(route))
         if path == "/api/streams":
             category = q("category", "")
             if category and not ID_RE.match(category):
                 raise ValueError("カテゴリIDが不正です")
-            return self.send_json(api_streams(category, q("cursor", "")))
+            return self.send_json(api_streams(category, q("cursor", ""),
+                                              route))
         if path == "/api/categories":
-            return self.send_json(api_categories(q("cursor", "")))
+            return self.send_json(api_categories(q("cursor", ""), route))
         if path == "/api/search":
-            return self.send_json(api_search(q("q", "")))
+            return self.send_json(api_search(q("q", ""), route))
         if path == "/api/users":
             logins = [l.strip().lower()
                       for l in q("logins", "").split(",") if l.strip()]
-            return self.send_json(api_users(logins))
+            return self.send_json(api_users(logins, route))
+        if path == "/api/img":
+            return self.serve_image(q("url", ""))
+        if path == "/api/chat-stream":
+            login = q("channel", "").strip().lower()
+            if not LOGIN_RE.match(login):
+                raise ValueError("チャンネル名が不正です")
+            return self.serve_chat_stream(login)
         m = re.fullmatch(r"/api/channel/([a-z0-9_]{1,30})", path)
         if m:
-            return self.send_json(api_channel(m.group(1)))
+            return self.send_json(api_channel(m.group(1), route))
         m = re.fullmatch(r"/api/channel/([a-z0-9_]{1,30})/videos", path)
         if m:
             return self.send_json(api_channel_videos(m.group(1),
-                                                     q("cursor", "")))
+                                                     q("cursor", ""), route))
         m = re.fullmatch(r"/api/channel/([a-z0-9_]{1,30})/clips", path)
         if m:
             return self.send_json(api_channel_clips(
-                m.group(1), q("period", "week"), q("cursor", "")))
+                m.group(1), q("period", "week"), q("cursor", ""), route))
         m = re.fullmatch(r"/api/video/(\d{1,20})", path)
         if m:
-            return self.send_json(api_video(m.group(1)))
+            return self.send_json(api_video(m.group(1), route))
         m = re.fullmatch(r"/api/video/(\d{1,20})/comments", path)
         if m:
             return self.send_json(api_video_comments(
-                m.group(1), q("offset", "0")))
+                m.group(1), q("offset", "0"), route))
         m = re.fullmatch(r"/api/video/(\d{1,20})/heatmap", path)
         if m:
             return self.send_json(api_video_heatmap(
-                m.group(1), q("duration", "0")))
+                m.group(1), q("duration", "0"), route))
         m = re.fullmatch(r"/api/clip/([A-Za-z0-9_-]{1,120})", path)
         if m:
-            return self.send_json(api_clip(m.group(1)))
+            return self.send_json(api_clip(m.group(1), route))
         return self.send_json({"error": "not found"}, 404)
+
+    def serve_image(self, url):
+        ctype, body = fetch_image(url)
+        self.send_response(200)
+        self.send_header("Content-Type", ctype)
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("Cache-Control", "private, max-age=3600")
+        self.end_headers()
+        self.wfile.write(body)
+
+    def serve_chat_stream(self, login):
+        """Twitch IRCへ匿名接続し、チャットをSSEで中継する。
+
+        スマホ等で irc-ws.chat.twitch.tv がブロックされる環境向け。
+        クライアント切断で上流接続も必ず閉じる。
+        """
+        self.send_response(200)
+        self.send_header("Content-Type", "text/event-stream; charset=utf-8")
+        self.send_header("Cache-Control", "no-cache")
+        self.send_header("X-Accel-Buffering", "no")
+        self.end_headers()
+
+        def send(event, obj):
+            data = json.dumps(obj, ensure_ascii=False)
+            self.wfile.write(f"event: {event}\ndata: {data}\n\n".encode())
+            self.wfile.flush()
+
+        deadline = time.time() + 6 * 3600
+        attempt = 0
+        while time.time() < deadline:
+            sock = None
+            try:
+                send("status", {"state": "connecting", "channel": login})
+                sock = ChatWS(login)
+                attempt = 0
+                send("status", {"state": "connected", "channel": login})
+                last_ping = time.time()
+                while time.time() < deadline:
+                    text = sock.recv_text()
+                    if text:
+                        for line in text.split("\r\n"):
+                            if not line:
+                                continue
+                            if line.startswith("PING"):
+                                sock.send_text("PONG :tmi.twitch.tv")
+                                continue
+                            if " 366 " in line:
+                                send("status", {"state": "receiving",
+                                                "channel": login})
+                                continue
+                            msg = parse_irc_privmsg(line)
+                            if msg:
+                                send("chat", msg)
+                    if time.time() - last_ping >= 15:
+                        self.wfile.write(b": heartbeat\n\n")
+                        self.wfile.flush()
+                        last_ping = time.time()
+            except (BrokenPipeError, ConnectionResetError):
+                break  # ブラウザ側が閉じた
+            except Exception as e:  # noqa: BLE001
+                attempt += 1
+                try:
+                    send("status", {"state": "reconnecting",
+                                    "channel": login,
+                                    "error": type(e).__name__})
+                except Exception:
+                    break
+                time.sleep(min(15, 2 * attempt))
+            finally:
+                if sock is not None:
+                    try:
+                        sock.close()
+                    except Exception:
+                        pass
 
     def serve_index(self):
         index = BASE / "index.html"
@@ -1094,7 +1484,11 @@ class Handler(BaseHTTPRequestHandler):
         self.wfile.write(body)
 
 
+class Server(ThreadingHTTPServer):
+    daemon_threads = True
+
+
 if __name__ == "__main__":
     mode = "Helix公式API" if HELIX_ENABLED else "キー無し（公開GraphQL）"
     print(f"どわーwツイッチ 起動: http://0.0.0.0:{PORT}  データ取得={mode}")
-    ThreadingHTTPServer(("0.0.0.0", PORT), Handler).serve_forever()
+    Server(("0.0.0.0", PORT), Handler).serve_forever()

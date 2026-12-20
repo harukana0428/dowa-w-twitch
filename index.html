@@ -248,6 +248,17 @@ h2.sec-title small{color:var(--muted);font-size:12px;font-weight:700}
 .set-row input[type="text"]{flex:1;min-width:0;height:38px;border-radius:9px;border:1px solid var(--line);
   background:var(--bg2);color:var(--text);padding:0 12px;outline:none}
 .set-row .val{width:44px;text-align:right;font-weight:800;color:var(--muted)}
+.set-row .sub{display:block;font-weight:600;color:var(--muted);font-size:11.5px;margin-top:2px;line-height:1.6}
+.seg.small button{padding:7px 11px;font-size:12.5px}
+.conn-note{color:var(--muted);font-size:12.5px;line-height:1.9;margin-top:10px}
+.conn-test{margin-top:12px;display:grid;gap:7px}
+.conn-test .ct-row{display:flex;align-items:center;gap:10px;background:var(--surface2);
+  border:1px solid var(--line);border-radius:10px;padding:9px 12px;font-size:13px}
+.conn-test .ct-name{flex:1;font-weight:700;min-width:0}
+.conn-test .ct-ms{color:var(--muted);font-size:12px;font-weight:700}
+.ct-ok{color:#3ddc84;font-weight:900}.ct-ng{color:#ff5c7a;font-weight:900}
+.ct-wait{color:var(--muted);font-weight:800}
+a.btn{text-decoration:none}
 .switch{position:relative;width:50px;height:28px;flex:none;cursor:pointer}
 .switch input{opacity:0;width:0;height:0}
 .switch i{position:absolute;inset:0;border-radius:99px;background:var(--surface2);transition:.25s}
@@ -309,6 +320,10 @@ h2.sec-title small{color:var(--muted);font-size:12px;font-weight:700}
   .bottom-nav svg.ic{width:23px;height:23px}
   .chan-head-body{margin-top:-34px}
   .chan-head-body img.av{width:80px;height:80px}
+  .set-row{flex-wrap:wrap}
+  .set-row label{flex:1 1 100%}
+  .set-row .seg{flex:1 1 100%}
+  .set-row input[type="range"]{flex:1}
 }
 </style>
 </head>
@@ -396,6 +411,11 @@ const store = {
 let settings = Object.assign({
   theme:"dark", danmaku:true, danmakuSpeed:1, danmakuOpacity:.92,
   danmakuSize:1, ngWords:"", chatMode:"danmaku", // danmaku | chat | both | none
+  // 接続サーバー切替（どわーw tube式。既定は全部「自動」=失敗したら次へ）
+  connPreset:"auto",       // auto | bypass | custom
+  dataRoute:"auto",        // auto | gql | decapi | helix
+  chatRoute:"auto",        // auto | direct | server
+  imgRoute:"auto",         // auto | direct | proxy
 }, store.get("settings", {}));
 let favorites = store.get("favorites", []);   // [{login, displayName, avatar}]
 let historyList = store.get("history", []);   // [{kind, login/id/slug, title, thumb, at}]
@@ -444,8 +464,97 @@ function fmtElapsed(iso){
   const h = Math.floor(sec/3600), m = Math.floor(sec%3600/60);
   return h ? `${h}時間${m}分` : `${m}分`;
 }
+/* ---------- 接続サーバー切替（どわーw tube式） ----------
+   データ: サーバー1 公開GraphQL / サーバー2 decapi / サーバー3 公式Helix
+           自動 = 順番に試して失敗したら次へ（取得元は画面に表示）
+   チャット弾幕: 直接接続(irc-ws) / 自サーバー経由(SSE中継)。自動=直接→失敗で経由
+   画像: 直接 / 自サーバー経由プロキシ。自動=直接→失敗で経由 */
+const CONN_PRESETS = {
+  auto:   {dataRoute:"auto", chatRoute:"auto",   imgRoute:"auto"},
+  bypass: {dataRoute:"auto", chatRoute:"server", imgRoute:"proxy"},
+};
+function applyConnPreset(name){
+  const preset = CONN_PRESETS[name];
+  if(!preset) return;
+  Object.assign(settings, preset, {connPreset:name});
+  saveSettings(); refixImages();
+}
+function setConn(key, value){
+  settings[key] = value;
+  const cur = {dataRoute:settings.dataRoute, chatRoute:settings.chatRoute,
+               imgRoute:settings.imgRoute};
+  settings.connPreset =
+    JSON.stringify(cur) === JSON.stringify(CONN_PRESETS.auto) ? "auto" :
+    JSON.stringify(cur) === JSON.stringify(CONN_PRESETS.bypass) ? "bypass" :
+    "custom";
+  saveSettings();
+  if(key === "imgRoute") refixImages();
+}
+function isTwitchImg(url){
+  try{
+    const u = new URL(url);
+    return u.protocol === "https:" &&
+      (u.hostname.endsWith(".jtvnw.net") ||
+       u.hostname === "vod-secure.twitch.tv" ||
+       u.hostname === "clips-media-assets2.twitch.tv");
+  }catch(e){ return false; }
+}
+const imgProxyUrl = url => "/api/img?url=" + encodeURIComponent(url);
+function routedImgUrl(url){
+  if(!url || !isTwitchImg(url)) return url;
+  return settings.imgRoute === "proxy" ? imgProxyUrl(url) : url;
+}
+function fixImg(img){
+  const orig = img.dataset.origSrc || img.getAttribute("src") || "";
+  if(!orig || !isTwitchImg(orig)) return;
+  img.dataset.origSrc = orig;
+  const want = routedImgUrl(orig);
+  if(img.getAttribute("src") !== want){
+    delete img.dataset.imgRetried;
+    img.style.opacity = ""; img.style.visibility = "";
+    img.src = want;
+  }
+}
+function refixImages(root=document){
+  $$("img", root).forEach(img => {
+    if(img.dataset.origSrc){
+      delete img.dataset.imgRetried;
+      img.style.opacity = ""; img.style.visibility = "";
+      img.src = routedImgUrl(img.dataset.origSrc);
+    }else fixImg(img);
+  });
+  $$(".chan-banner", root).forEach(el => {
+    const m = (el.style.backgroundImage || "").match(/url\(["']?([^"')]+)["']?\)/);
+    const orig = el.dataset.origBg || (m && m[1]) || "";
+    if(orig && isTwitchImg(orig)){
+      el.dataset.origBg = orig;
+      el.style.backgroundImage = `url('${routedImgUrl(orig)}')`;
+    }
+  });
+}
+// 画像が直接接続で失敗したら自動で自サーバー経由に切り替える
+document.addEventListener("error", e => {
+  const img = e.target;
+  if(!(img instanceof HTMLImageElement)) return;
+  const orig = img.dataset.origSrc || img.getAttribute("src") || "";
+  if(settings.imgRoute === "proxy" || img.dataset.imgRetried) return;
+  if(!isTwitchImg(orig)) return;
+  img.dataset.origSrc = orig;
+  img.dataset.imgRetried = "1";
+  img.style.opacity = ""; img.style.visibility = "";
+  img.src = imgProxyUrl(orig);
+}, true);
+new MutationObserver(muts => {
+  for(const m of muts) for(const node of m.addedNodes){
+    if(node.nodeType !== 1) continue;
+    if(node.tagName === "IMG") fixImg(node);
+    else if(node.querySelectorAll) refixImages(node);
+  }
+}).observe(document.documentElement, {childList:true, subtree:true});
+
 async function apiGet(path){
-  const res = await fetch(path, {headers:{"Accept":"application/json"}});
+  const res = await fetch(path, {headers:{"Accept":"application/json",
+                                          "X-Dowa-Route":settings.dataRoute}});
   let data = {};
   try{ data = await res.json(); }catch(e){}
   if(res.status === 401){ showLogin(); throw new Error("ログインが必要です"); }
@@ -761,13 +870,15 @@ async function viewHome(main){
       dorokusaCache = data.dorokusa || [];
       renderSidebarMembers();
       $("#homeSource").textContent = "データ取得: " + data.source +
-        (data.helix ? "" : "（Helixキーを登録すると公式APIに切り替わる）");
+        (data.note ? "（" + data.note + "）" :
+         data.helix ? "" : "（Helixキーを登録すると公式APIに切り替わる）");
       $("#homeMembers").innerHTML =
         `<div class="member-row">${dorokusaCache.map(memberCard).join("")}</div>`;
       bindCards($("#homeMembers"));
       $("#homeStreams").innerHTML = data.streams.length
         ? `<div class="grid">${data.streams.map(streamCard).join("")}</div>`
-        : `<div class="empty-box">今、日本語配信が見つからなかった。</div>`;
+        : `<div class="empty-box">${data.note ? esc(data.note)
+            : "今、日本語配信が見つからなかった。"}</div>`;
       bindCards($("#homeStreams"));
       cursor = data.cursor || "";
       $("#homeMore").style.display = data.hasNext ? "" : "none";
@@ -1036,25 +1147,48 @@ class Danmaku {
   }
 }
 
-/* ---------- ライブチャット受信（IRC WebSocket・匿名） ---------- */
+/* ---------- ライブチャット受信（直接IRC WS / 自サーバー経由SSE） ---------- */
 class LiveChat {
   constructor(login, onMessage, onStatus){
     this.login = login.toLowerCase();
     this.onMessage = onMessage;
     this.onStatus = onStatus;
     this.ws = null;
+    this.es = null;
     this.closed = false;
     this.retry = 0;
     this.count = 0;
+    this.mode = settings.chatRoute === "server" ? "server" : "direct";
+    this.fellBack = false;   // 直接→自サーバー経由へ自動切替済みか
+    this.gotAny = false;     // 1件でも受信したか
+    this.opened = false;
+    this.failTimer = null;
+    this.retryTimer = null;
   }
   connect(){
     if(this.closed) return;
-    this.onStatus("チャット接続中…");
+    if(this.mode === "server") this.connectServer();
+    else this.connectDirect();
+  }
+  emit(msg){
+    this.count++; this.gotAny = true;
+    this.onMessage(msg);
+  }
+  connectDirect(){
+    this.onStatus("チャット接続中…（直接接続）");
+    this.opened = false;
     let ws;
     try{ ws = new WebSocket("wss://irc-ws.chat.twitch.tv:443"); }
-    catch(e){ this.scheduleRetry(); return; }
+    catch(e){ this.directFailed("接続を作成できない"); return; }
     this.ws = ws;
+    // ブロック環境対策: 5秒開かなければ自サーバー経由へ自動切替
+    clearTimeout(this.failTimer);
+    this.failTimer = setTimeout(() => {
+      if(!this.opened && !this.closed) this.directFailed("5秒つながらない");
+    }, 5000);
     ws.onopen = () => {
+      this.opened = true;
+      clearTimeout(this.failTimer);
       this.retry = 0;
       ws.send("CAP REQ :twitch.tv/tags twitch.tv/commands");
       ws.send("PASS SCHMOOPIIE");
@@ -1065,34 +1199,86 @@ class LiveChat {
       for(const line of String(ev.data).split("\r\n")){
         if(!line) continue;
         if(line.startsWith("PING")){ try{ ws.send("PONG :tmi.twitch.tv"); }catch(e){} continue; }
-        if(line.includes(" 366 ")){ this.onStatus("弾幕受信中"); continue; }
+        if(line.includes(" 366 ")){ this.onStatus("弾幕受信中（直接接続）"); continue; }
         const m = line.match(/^(?:@([^ ]+) )?:([^!]+)![^ ]+ PRIVMSG #[^ ]+ :(.*)$/);
         if(!m) continue;
         const tags = {};
         if(m[1]) for(const kv of m[1].split(";")){
           const i = kv.indexOf("=");
-          if(i > 0) tags[kv.slice(0, i)] = kv.slice(i + 1);
+          if(i > 0) tags[kv.slice(0, i)] = kv.slice(i + 1).replace(/\\s/g, " ");
         }
-        this.count++;
-        this.onMessage({
-          name: tags["display-name"] || m[2],
-          text: m[3],
-          color: tags["color"] || "",
-        });
+        this.emit({name: tags["display-name"] || m[2],
+                   text: m[3], color: tags["color"] || ""});
       }
     };
-    ws.onclose = ev => { if(!this.closed) this.scheduleRetry(ev && ev.code); };
+    ws.onclose = ev => {
+      clearTimeout(this.failTimer);
+      if(this.closed || this.ws !== ws) return;
+      if(!this.gotAny && settings.chatRoute === "auto" && !this.fellBack){
+        this.directFailed("受信前に切断 code " + (ev && ev.code || "?"));
+      }else this.scheduleRetry(ev && ev.code);
+    };
     ws.onerror = () => { try{ ws.close(); }catch(e){} };
   }
+  directFailed(reason){
+    if(this.closed) return;
+    if(settings.chatRoute === "direct"){
+      // 直接固定: 経由には切り替えず再接続を続ける（正直に表示）
+      this.onStatus(`直接接続できない（${reason}）。設定で「自サーバー経由」に切り替えると直るかも。再接続待ち…`);
+      this.scheduleRetry();
+      return;
+    }
+    this.fellBack = true;
+    this.mode = "server";
+    if(this.ws){ try{ this.ws.close(); }catch(e){} this.ws = null; }
+    this.onStatus(`直接接続がブロックされてるみたい（${reason}）。自サーバー経由に自動切替した`);
+    toast("チャットを自サーバー経由に自動切替した");
+    this.connectServer();
+  }
+  connectServer(){
+    this.onStatus("チャット接続中…（自サーバー経由）");
+    let es;
+    try{ es = new EventSource("/api/chat-stream?channel=" +
+                              encodeURIComponent(this.login)); }
+    catch(e){ this.scheduleRetry(); return; }
+    this.es = es;
+    es.addEventListener("status", ev => {
+      try{
+        const d = JSON.parse(ev.data);
+        if(d.state === "receiving") this.onStatus("弾幕受信中（自サーバー経由）");
+        else if(d.state === "reconnecting")
+          this.onStatus("自サーバー経由で再接続中…");
+        if(d.state === "connected" || d.state === "receiving") this.retry = 0;
+      }catch(e){}
+    });
+    es.addEventListener("chat", ev => {
+      try{ this.emit(JSON.parse(ev.data)); }catch(e){}
+    });
+    es.onerror = () => {
+      if(this.closed || this.es !== es) return;
+      if(es.readyState === EventSource.CLOSED){
+        this.es = null;
+        this.scheduleRetry();
+      }
+      // CONNECTING の間はブラウザが自動再接続する
+    };
+  }
   scheduleRetry(code){
+    if(this.closed) return;
     this.retry++;
     const wait = Math.min(15000, 1500 * this.retry);
-    this.onStatus(`チャット切断（code ${code || "?"}）。再接続待ち…`);
-    setTimeout(() => this.connect(), wait);
+    if(this.mode === "direct")
+      this.onStatus(`チャット切断（code ${code || "?"}）。再接続待ち…`);
+    else this.onStatus("チャット切断。再接続待ち…");
+    clearTimeout(this.retryTimer);
+    this.retryTimer = setTimeout(() => this.connect(), wait);
   }
   close(){
     this.closed = true;
+    clearTimeout(this.failTimer);
+    clearTimeout(this.retryTimer);
     if(this.ws){ try{ this.ws.close(); }catch(e){} this.ws = null; }
+    if(this.es){ try{ this.es.close(); }catch(e){} this.es = null; }
   }
 }
 
@@ -1164,6 +1350,9 @@ async function viewWatch(main, params){
       <div class="mode-bar">
         ${chatModeBar()}
         <button class="btn" id="dmSetBtn">${ICONS.gear}弾幕設定</button>
+        <button class="btn" id="connQuickBtn" title="接続サーバーを切り替える"></button>
+        <a class="btn" href="https://www.twitch.tv/${encodeURIComponent(login)}"
+           target="_blank" rel="noopener">本家で開く</a>
         <span class="source-note" id="dmCount"></span>
       </div>
       ${danmakuSettingsPanel()}
@@ -1214,18 +1403,38 @@ async function viewWatch(main, params){
   });
   renderSide();
 
-  activeChat = new LiveChat(login, msg => {
-    received++;
-    if(activeDanmaku) activeDanmaku.push(msg.text, msg.color);
-    chatLogItems.push(msg);
-    if(chatLogItems.length > 200) chatLogItems.splice(0, 100);
-    if(settings.chatMode === "both" && received % 3 === 0) paintChatLog();
-    if(received % 10 === 0){
-      const c = $("#dmCount");
-      if(c) c.textContent = `チャット受信 ${received.toLocaleString()}件`;
-    }
-  }, st => { statusEl.textContent = st; });
-  activeChat.connect();
+  function startChat(){
+    if(activeChat){ activeChat.close(); activeChat = null; }
+    activeChat = new LiveChat(login, msg => {
+      received++;
+      if(activeDanmaku) activeDanmaku.push(msg.text, msg.color);
+      chatLogItems.push(msg);
+      if(chatLogItems.length > 200) chatLogItems.splice(0, 100);
+      if(settings.chatMode === "both" && received % 3 === 0) paintChatLog();
+      if(received % 10 === 0){
+        const c = $("#dmCount");
+        if(c) c.textContent = `チャット受信 ${received.toLocaleString()}件`;
+      }
+    }, st => { statusEl.textContent = st; });
+    activeChat.connect();
+  }
+  startChat();
+  // 接続サーバーのクイック切替（自動 ⇄ ブロック回避）
+  const connBtn = $("#connQuickBtn");
+  function paintConnBtn(){
+    connBtn.textContent = "接続: " +
+      (settings.connPreset === "bypass" ? "ブロック回避（自サーバー経由）" :
+       settings.connPreset === "custom" ? "カスタム" : "自動");
+  }
+  paintConnBtn();
+  connBtn.onclick = () => {
+    applyConnPreset(settings.connPreset === "bypass" ? "auto" : "bypass");
+    paintConnBtn();
+    startChat();
+    toast(settings.connPreset === "bypass"
+      ? "ブロック回避に切替（チャット・画像を自サーバー経由）"
+      : "自動に切替（失敗したら自動で経由に切り替わる）");
+  };
 
   async function loadInfo(){
     try{
@@ -1827,12 +2036,53 @@ function viewSettings(main){
     </div>
     <div style="max-width:680px">${danmakuSettingsPanel()}</div>
     <div class="set-panel show" style="max-width:680px">
-      <h3>データ取得</h3>
-      <div style="color:var(--muted);font-size:13px;line-height:1.9">
-        現在: <b style="color:var(--text)">${helixMode ? "公式Helix API" : "キー無し（公開GraphQLフォールバック）"}</b><br>
-        ${helixMode ? "Twitch開発者登録のキーが設定されてる。"
-          : "キー無しでも配信一覧・検索・VOD・クリップ・チャットリプレイは動く。公式Helix APIに切り替えるには、Renderの環境変数に TWITCH_CLIENT_ID / TWITCH_CLIENT_SECRET を登録してね（手順はREADME）。"}
+      <h3>接続サーバー</h3>
+      <div class="conn-note" style="margin-top:0">
+        スマホや学校の回線でTwitch系がブロックされる時用。
+        既定の「自動」は、失敗したら次のサーバーへ自動で切り替わる
+        （どわーw tubeと同じ方式）。実際に使われた取得元は各画面の
+        「データ取得: ○○」に表示される。
       </div>
+      <div class="set-row"><label>プリセット
+        <span class="sub">ブロック回避＝チャットと画像を全部このサイトのサーバー経由にする</span></label>
+        <div class="seg small" id="connPresetSeg">
+          ${[["auto","自動"],["bypass","ブロック回避"],["custom","カスタム"]]
+            .map(([k,l]) => `<button data-preset="${k}" class="${settings.connPreset === k ? "on" : ""}">${l}</button>`).join("")}
+        </div></div>
+      <div class="set-row"><label>データ取得サーバー
+        <span class="sub">サーバー1: 公開GraphQL / サーバー2: decapi（ライブ判定のみ）/
+        サーバー3: 公式Helix（キー必要${helixMode ? "・登録済み" : "・未登録"}）<br>
+        自動＝${helixMode ? "Helix→GraphQL→decapi" : "GraphQL→decapi"}の順に試す。
+        固定するとそのサーバーだけ使う</span></label>
+        <div class="seg small" id="dataRouteSeg">
+          ${[["auto","自動"],["gql","サーバー1 GraphQL"],["decapi","サーバー2 decapi"],["helix","サーバー3 Helix"]]
+            .map(([k,l]) => `<button data-route="${k}" class="${settings.dataRoute === k ? "on" : ""}">${l}</button>`).join("")}
+        </div></div>
+      <div class="set-row"><label>チャット受信（弾幕）
+        <span class="sub">自動＝直接接続を試して、ブロックされてたら自サーバー経由に自動切替</span></label>
+        <div class="seg small" id="chatRouteSeg">
+          ${[["auto","自動"],["direct","直接接続"],["server","自サーバー経由"]]
+            .map(([k,l]) => `<button data-route="${k}" class="${settings.chatRoute === k ? "on" : ""}">${l}</button>`).join("")}
+        </div></div>
+      <div class="set-row"><label>サムネイル／アイコン
+        <span class="sub">自動＝直接読み込んで、失敗した画像だけ自サーバー経由で読み直す</span></label>
+        <div class="seg small" id="imgRouteSeg">
+          ${[["auto","自動"],["direct","直接"],["proxy","自サーバー経由"]]
+            .map(([k,l]) => `<button data-route="${k}" class="${settings.imgRoute === k ? "on" : ""}">${l}</button>`).join("")}
+        </div></div>
+      <div class="conn-note">
+        <b style="color:var(--text)">プレイヤーが真っ黒／ブロックされる場合</b><br>
+        映像そのものは公式埋め込み（player.twitch.tv）でしか再生できず、
+        このサイトのサーバー経由にすることはできない（代替の公式プレイヤーも無い）。
+        その場合は視聴ページの「本家で開く」からTwitch本体で見てね。
+        弾幕・サムネ・配信一覧は上の「ブロック回避」でこのサイト経由にできる。
+        ${helixMode ? "" : "<br>公式Helix（サーバー3）を使うにはRenderの環境変数に TWITCH_CLIENT_ID / TWITCH_CLIENT_SECRET の登録が必要（手順はREADME）。"}
+      </div>
+      <div class="toolbar" style="margin-top:14px">
+        <button class="btn accent" id="connTestBtn">接続テスト</button>
+        <span class="source-note">この端末で何がブロックされてるか調べる</span>
+      </div>
+      <div class="conn-test" id="connTestResult"></div>
     </div>
     <div class="toolbar" style="max-width:680px">
       <button class="btn" id="logoutBtn">ログアウト</button>
@@ -1845,7 +2095,130 @@ function viewSettings(main){
   $$("#chatSeg button").forEach(b => b.onclick = () => {
     settings.chatMode = b.dataset.mode; saveSettings(); viewSettings(main);
   });
+  $$("#connPresetSeg button").forEach(b => b.onclick = () => {
+    if(b.dataset.preset === "custom") return;
+    applyConnPreset(b.dataset.preset);
+    toast(b.dataset.preset === "bypass"
+      ? "ブロック回避にした（チャット・画像は自サーバー経由）"
+      : "自動にした（失敗したら自動で切り替わる）");
+    viewSettings(main);
+  });
+  const bindRoute = (segId, key, label) => {
+    $$("#" + segId + " button").forEach(b => b.onclick = () => {
+      setConn(key, b.dataset.route);
+      toast(label + "を切り替えた");
+      viewSettings(main);
+    });
+  };
+  bindRoute("dataRouteSeg", "dataRoute", "データ取得サーバー");
+  bindRoute("chatRouteSeg", "chatRoute", "チャット受信");
+  bindRoute("imgRouteSeg", "imgRoute", "サムネイル／アイコン");
+  $("#connTestBtn").onclick = () => runConnTest(main);
   $("#logoutBtn").onclick = logout;
+}
+
+/* ---------- 接続テスト ---------- */
+async function runConnTest(main){
+  const btn = $("#connTestBtn"), box = $("#connTestResult");
+  if(!btn || !box) return;
+  btn.disabled = true; btn.textContent = "テスト中…";
+  const rows = [
+    ["data", "データ取得（このサイトのサーバー経由・現在設定）"],
+    ["imgDirect", "サムネイル直接接続（static-cdn.jtvnw.net）"],
+    ["imgProxy", "サムネイル自サーバー経由"],
+    ["chatDirect", "チャット直接接続（irc-ws.chat.twitch.tv）"],
+    ["chatServer", "チャット自サーバー経由"],
+  ];
+  box.innerHTML = rows.map(([k, label]) =>
+    `<div class="ct-row" id="ct-${k}"><span class="ct-name">${label}</span>
+     <span class="ct-ms"></span><span class="ct-wait">…</span></div>`).join("");
+  const setRow = (k, ok, ms, extra="") => {
+    const row = $("#ct-" + k); if(!row) return;
+    row.querySelector(".ct-ms").textContent =
+      (ms != null ? ms + "ms" : "") + (extra ? " " + extra : "");
+    const st = row.querySelector(".ct-wait, .ct-ok, .ct-ng");
+    st.className = ok ? "ct-ok" : "ct-ng";
+    st.textContent = ok ? "OK" : "NG";
+  };
+  const timed = async fn => {
+    const t0 = performance.now();
+    try{ const r = await fn(); return [true, Math.round(performance.now() - t0), r]; }
+    catch(e){ return [false, Math.round(performance.now() - t0), e]; }
+  };
+  // テスト用サンプル（サムネURLと配信中チャンネル）を自動経路で取る
+  let sampleThumb = "", sampleLogin = "kato_junichi0817";
+  try{
+    const res = await fetch("/api/home",
+      {headers:{"Accept":"application/json", "X-Dowa-Route":"auto"}});
+    const data = await res.json();
+    if(data.streams && data.streams[0]){
+      sampleThumb = data.streams[0].thumbnail || "";
+      sampleLogin = data.streams[0].login || sampleLogin;
+    }
+  }catch(e){}
+  // 1) データ取得（現在設定の経路）
+  {
+    const [ok, ms, r] = await timed(async () => {
+      const res = await fetch("/api/users?logins=" + sampleLogin,
+        {headers:{"Accept":"application/json",
+                  "X-Dowa-Route":settings.dataRoute}});
+      const data = await res.json().catch(() => ({}));
+      if(!res.ok) throw new Error(data.error || res.status);
+      return data.source || "";
+    });
+    setRow("data", ok, ms, ok ? String(r).slice(0, 28) : "");
+  }
+  // 2) サムネイル直接 / 経由
+  const loadImg = url => new Promise((resolve, reject) => {
+    if(!url) return reject(new Error("サンプルなし"));
+    const img = new Image();
+    const timer = setTimeout(() => reject(new Error("timeout")), 7000);
+    img.onload = () => { clearTimeout(timer); resolve(); };
+    img.onerror = () => { clearTimeout(timer); reject(new Error("error")); };
+    img.src = url + (url.includes("?") ? "&" : "?") + "ct=" + Date.now();
+  });
+  {
+    const [ok, ms] = await timed(() => loadImg(sampleThumb));
+    setRow("imgDirect", ok, ms);
+  }
+  {
+    const [ok, ms] = await timed(() =>
+      loadImg(sampleThumb ? imgProxyUrl(sampleThumb) : ""));
+    setRow("imgProxy", ok, ms);
+  }
+  // 3) チャット直接
+  {
+    const [ok, ms] = await timed(() => new Promise((resolve, reject) => {
+      let ws;
+      try{ ws = new WebSocket("wss://irc-ws.chat.twitch.tv:443"); }
+      catch(e){ return reject(e); }
+      const timer = setTimeout(() => {
+        try{ ws.close(); }catch(e){} reject(new Error("timeout"));
+      }, 6000);
+      ws.onopen = () => { clearTimeout(timer); ws.close(); resolve(); };
+      ws.onerror = () => { clearTimeout(timer); reject(new Error("error")); };
+    }));
+    setRow("chatDirect", ok, ms);
+  }
+  // 4) チャット自サーバー経由（SSEでstatusが来ればOK）
+  {
+    const [ok, ms] = await timed(() => new Promise((resolve, reject) => {
+      const es = new EventSource("/api/chat-stream?channel=" +
+                                 encodeURIComponent(sampleLogin));
+      const timer = setTimeout(() => { es.close(); reject(new Error("timeout")); }, 9000);
+      const done = fn => ev => { clearTimeout(timer); es.close(); fn(); };
+      es.addEventListener("status", done(resolve));
+      es.addEventListener("chat", done(resolve));
+      es.onerror = () => {
+        if(es.readyState === EventSource.CLOSED){
+          clearTimeout(timer); reject(new Error("error"));
+        }
+      };
+    }));
+    setRow("chatServer", ok, ms);
+  }
+  btn.disabled = false; btn.textContent = "接続テスト";
+  toast("接続テスト完了。NGの項目は「ブロック回避」で経由にできる");
 }
 
 /* ---------- ルーター / 起動 ---------- */
