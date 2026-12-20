@@ -1,0 +1,1886 @@
+<!DOCTYPE html>
+<html lang="ja" data-theme="dark">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>どわーwツイッチ</title>
+<meta name="description" content="どわーwツイッチ — Twitch配信を弾幕コメント付きで見るオリジナルフロントエンド">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'%3E%3Cdefs%3E%3ClinearGradient id='g' x1='0' y1='0' x2='1' y2='1'%3E%3Cstop offset='0' stop-color='%239146ff'/%3E%3Cstop offset='1' stop-color='%235e2b97'/%3E%3C/linearGradient%3E%3C/defs%3E%3Crect x='4' y='14' width='92' height='72' rx='22' fill='url(%23g)'/%3E%3Ctext x='50' y='66' font-size='44' font-weight='900' fill='white' text-anchor='middle' font-family='sans-serif'%3Ew%3C/text%3E%3C/svg%3E">
+<style>
+:root{
+  --bg:#0e0e10; --bg2:#141418; --surface:#1a1a1f; --surface2:#23232b;
+  --text:#efeff1; --muted:#adadb8; --line:rgba(255,255,255,.1);
+  --accent:#9146ff; --accent2:#bf94ff; --live:#eb0400;
+  --accent-grad:linear-gradient(120deg,#9146ff,#5e2b97 60%,#bf94ff);
+  --chip:#23232b; --chip-hover:#2f2f3a; --shadow:0 18px 50px rgba(0,0,0,.55);
+  --radius:14px; --topbar-h:62px; --sidebar-w:228px;
+}
+html[data-theme="light"]{
+  --bg:#f7f7f8; --bg2:#efeff1; --surface:#ffffff; --surface2:#e9e9ee;
+  --text:#0e0e10; --muted:#53535f; --line:rgba(14,14,16,.12);
+  --chip:#e9e9ee; --chip-hover:#dcdce4; --shadow:0 18px 44px rgba(60,30,110,.16);
+}
+*{box-sizing:border-box;margin:0;padding:0}
+body{background:var(--bg);color:var(--text);
+  font-family:"Hiragino Kaku Gothic ProN","Hiragino Sans","Noto Sans JP",system-ui,-apple-system,"Segoe UI",sans-serif;
+  -webkit-font-smoothing:antialiased;overflow-x:hidden}
+a{color:inherit;text-decoration:none}
+button{font:inherit;color:inherit;background:none;border:none;cursor:pointer}
+img{display:block}
+::-webkit-scrollbar{width:10px;height:10px}
+::-webkit-scrollbar-thumb{background:var(--surface2);border-radius:99px;border:2px solid var(--bg)}
+svg.ic{width:22px;height:22px;flex:none;fill:none;stroke:currentColor;stroke-width:1.9;stroke-linecap:round;stroke-linejoin:round}
+
+/* スプラッシュ */
+#splash{position:fixed;inset:0;z-index:200;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:22px;
+  background:radial-gradient(900px 520px at 50% 18%,rgba(145,70,255,.22),transparent 60%),
+             radial-gradient(700px 500px at 82% 88%,rgba(191,148,255,.13),transparent 60%),#0a0a0d;
+  transition:opacity .55s ease,visibility .55s;color:#efeff1}
+#splash.gone{opacity:0;visibility:hidden;pointer-events:none}
+.logo-mark{width:104px;height:78px;border-radius:24px;background:var(--accent-grad);display:grid;place-items:center;
+  box-shadow:0 24px 60px rgba(0,0,0,.55);animation:logoPop .8s cubic-bezier(.2,1.6,.35,1) both;
+  font-size:46px;font-weight:900;color:#fff}
+@keyframes logoPop{0%{transform:scale(.4) rotate(-10deg);opacity:0}100%{transform:scale(1) rotate(0);opacity:1}}
+.splash-title{font-size:34px;font-weight:900;letter-spacing:.04em}
+.splash-title span{color:var(--accent2)}
+.splash-bar{width:min(320px,70vw);height:6px;border-radius:99px;background:rgba(255,255,255,.14);overflow:hidden}
+.splash-bar i{display:block;height:100%;width:8%;border-radius:99px;background:linear-gradient(90deg,#9146ff,#bf94ff);transition:width .4s ease}
+.splash-status{font-size:13px;letter-spacing:.35em;color:#adadb8;font-weight:700}
+.splash-status.ready{color:var(--accent2)}
+
+/* ログイン */
+#login{position:fixed;inset:0;z-index:190;display:none;align-items:center;justify-content:center;padding:20px;
+  background:radial-gradient(800px 480px at 50% 10%,rgba(145,70,255,.18),transparent 60%),var(--bg)}
+#login.show{display:flex}
+.login-card{width:min(400px,100%);background:var(--surface);border:1px solid var(--line);border-radius:22px;
+  padding:34px 30px;box-shadow:var(--shadow);display:flex;flex-direction:column;gap:16px}
+.login-card .logo-mark{width:76px;height:58px;font-size:34px;border-radius:18px;margin:0 auto}
+.login-title{text-align:center;font-size:25px;font-weight:900}
+.login-title span{color:var(--accent2)}
+.login-sub{text-align:center;color:var(--muted);font-size:13px;line-height:1.7}
+#pwInput{width:100%;height:52px;border-radius:12px;border:1px solid var(--line);background:var(--bg2);
+  color:var(--text);padding:0 16px;font-size:16px;outline:none}
+#pwInput:focus{border-color:var(--accent)}
+.remember{display:flex;gap:8px;align-items:center;color:var(--muted);font-size:13px;cursor:pointer}
+.btn-primary{height:52px;border-radius:12px;background:linear-gradient(120deg,#9146ff,#772ce8);
+  color:#fff;font-weight:900;font-size:16px;letter-spacing:.3em}
+.btn-primary:active{transform:scale(.98)}
+.login-error{min-height:18px;text-align:center;color:#ff6b6b;font-size:13px;font-weight:700}
+.shake{animation:shake .4s}
+@keyframes shake{0%,100%{transform:translateX(0)}25%{transform:translateX(-8px)}75%{transform:translateX(8px)}}
+
+/* アプリ骨格 */
+#app{display:none;min-height:100vh}
+#app.show{display:block}
+.topbar{position:sticky;top:0;z-index:60;height:var(--topbar-h);display:flex;align-items:center;gap:14px;
+  padding:0 18px;background:color-mix(in srgb,var(--bg) 88%,transparent);backdrop-filter:blur(14px);
+  border-bottom:1px solid var(--line)}
+.icon-btn{width:42px;height:42px;border-radius:11px;display:grid;place-items:center;flex:none}
+.icon-btn:hover{background:var(--surface2)}
+.brand{display:flex;align-items:center;gap:10px;cursor:pointer;flex:none}
+.brand-mark{width:44px;height:34px;border-radius:10px;background:var(--accent-grad);display:grid;place-items:center;
+  font-weight:900;color:#fff;font-size:19px}
+.brand-name{font-size:20px;font-weight:900;white-space:nowrap}
+.brand-name span{color:var(--accent2)}
+.search-wrap{flex:1;max-width:620px;margin:0 auto;position:relative}
+.search-box{display:flex;height:44px;border:1px solid var(--line);border-radius:10px;overflow:hidden;background:var(--surface)}
+.search-box:focus-within{border-color:var(--accent)}
+#searchInput{flex:1;min-width:0;border:none;outline:none;background:none;color:var(--text);padding:0 16px;font-size:15px}
+.search-btn{width:60px;display:grid;place-items:center;background:var(--surface2)}
+.search-btn:hover{background:var(--chip-hover)}
+.suggest{position:absolute;top:calc(100% + 8px);left:0;right:0;background:var(--surface);border:1px solid var(--line);
+  border-radius:14px;box-shadow:var(--shadow);overflow:hidden;display:none;z-index:70}
+.suggest.show{display:block}
+.suggest-item{display:flex;gap:10px;align-items:center;width:100%;padding:12px 16px;text-align:left;font-size:14px}
+.suggest-item:hover{background:var(--surface2)}
+.suggest-item small{color:var(--muted)}
+.layout{display:flex;align-items:flex-start}
+.sidebar{position:sticky;top:var(--topbar-h);width:var(--sidebar-w);flex:none;padding:16px 12px;
+  height:calc(100vh - var(--topbar-h));overflow-y:auto;background:var(--bg2)}
+.sidebar.hidden{display:none}
+.nav-item{display:flex;align-items:center;gap:12px;width:100%;padding:11px 14px;border-radius:10px;
+  font-size:14.5px;font-weight:700;color:var(--muted);text-align:left}
+.nav-item:hover{background:var(--surface2);color:var(--text)}
+.nav-item.on{background:var(--surface2);color:var(--text)}
+.nav-item .cnt{margin-left:auto;font-size:11px;background:var(--chip);padding:2px 8px;border-radius:99px}
+.nav-sec{margin:18px 14px 8px;font-size:11px;font-weight:900;letter-spacing:.18em;color:var(--muted)}
+.side-member{display:flex;align-items:center;gap:10px;width:100%;padding:7px 12px;border-radius:10px;text-align:left}
+.side-member:hover{background:var(--surface2)}
+.side-member img{width:30px;height:30px;border-radius:50%;object-fit:cover;background:var(--surface2)}
+.side-member .sm-name{font-size:13.5px;font-weight:800;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.side-member .sm-sub{font-size:11px;color:var(--muted)}
+.side-member.off{opacity:.45}
+.live-dot{width:8px;height:8px;border-radius:50%;background:var(--live);flex:none;box-shadow:0 0 0 3px rgba(235,4,0,.22)}
+.main{flex:1;min-width:0;padding:22px 26px 90px;max-width:1600px;margin:0 auto;width:100%}
+.bottom-nav{display:none}
+
+/* チップ・セグメント・ボタン */
+.chips{display:flex;gap:9px;flex-wrap:wrap;margin:14px 0}
+.chip{padding:8px 15px;border-radius:99px;background:var(--chip);font-size:13.5px;font-weight:700;white-space:nowrap}
+.chip:hover{background:var(--chip-hover)}
+.chip.on{background:var(--accent);color:#fff}
+.seg{display:inline-flex;background:var(--surface2);border-radius:11px;padding:4px;gap:3px;flex-wrap:wrap}
+.seg button{padding:8px 15px;border-radius:8px;font-size:13.5px;font-weight:800;color:var(--muted)}
+.seg button.on{background:var(--surface);color:var(--text);box-shadow:0 3px 12px rgba(0,0,0,.25)}
+.btn{display:inline-flex;align-items:center;gap:8px;padding:10px 17px;border-radius:99px;
+  background:var(--surface2);font-size:13.5px;font-weight:800}
+.btn:hover{background:var(--chip-hover)}
+.btn.on{background:linear-gradient(120deg,#9146ff,#772ce8);color:#fff}
+.btn.accent{background:linear-gradient(120deg,#9146ff,#772ce8);color:#fff}
+.btn svg.ic{width:18px;height:18px}
+h1.page-title{font-size:26px;font-weight:900;display:flex;align-items:center;gap:12px;flex-wrap:wrap}
+h2.sec-title{font-size:19px;font-weight:900;display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin-top:30px}
+h2.sec-title:first-child{margin-top:0}
+h2.sec-title small{color:var(--muted);font-size:12px;font-weight:700}
+.source-note{color:var(--muted);font-size:12px;margin-top:6px}
+.toolbar{display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin-top:14px}
+.toolbar .spacer{flex:1}
+
+/* カード */
+.grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(252px,1fr));gap:22px 16px;margin-top:18px}
+.card{cursor:pointer}
+.thumb-wrap{position:relative;border-radius:12px;overflow:hidden;background:var(--surface2);aspect-ratio:16/9}
+.thumb-wrap img{width:100%;height:100%;object-fit:cover;transition:transform .35s}
+.card:hover .thumb-wrap img{transform:scale(1.05)}
+.thumb-wrap::after{content:"";position:absolute;inset:0;box-shadow:inset 0 0 0 1px rgba(255,255,255,.06);border-radius:12px;pointer-events:none}
+.badge-live{position:absolute;left:8px;top:8px;background:var(--live);color:#fff;font-size:11px;
+  font-weight:900;padding:3px 8px;border-radius:6px;letter-spacing:.08em;z-index:2}
+.badge-viewers{position:absolute;left:8px;bottom:8px;background:rgba(0,0,0,.78);color:#fff;font-size:12px;
+  font-weight:800;padding:3px 8px;border-radius:6px;z-index:2}
+.dur{position:absolute;right:8px;bottom:8px;background:rgba(0,0,0,.78);color:#fff;font-size:12px;
+  font-weight:800;padding:3px 8px;border-radius:6px;z-index:2}
+.card-row{display:flex;gap:10px;margin-top:10px}
+.card-row img.av{width:38px;height:38px;border-radius:50%;object-fit:cover;background:var(--surface2);flex:none;cursor:pointer}
+.card-title{font-size:14.5px;font-weight:800;line-height:1.45;
+  display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
+.card-meta{margin-top:4px;color:var(--muted);font-size:12px;line-height:1.65}
+.card-meta b{color:var(--text);font-weight:800}
+.card-meta .game-link{cursor:pointer}
+.card-meta .game-link:hover{color:var(--accent2);text-decoration:underline}
+.tag-row{display:flex;gap:6px;flex-wrap:wrap;margin-top:7px}
+.tag{padding:3px 9px;border-radius:99px;background:var(--chip);font-size:11px;font-weight:700;color:var(--muted)}
+.skeleton{border-radius:12px;background:linear-gradient(100deg,var(--surface) 40%,var(--surface2) 50%,var(--surface) 60%);
+  background-size:200% 100%;animation:sk 1.2s infinite;aspect-ratio:16/10}
+@keyframes sk{to{background-position:-200% 0}}
+.loading-row{display:flex;gap:12px;align-items:center;color:var(--muted);font-weight:700;padding:26px 4px}
+.spinner{width:22px;height:22px;border-radius:50%;border:3px solid var(--surface2);
+  border-top-color:var(--accent);animation:spin .8s linear infinite;flex:none}
+@keyframes spin{to{transform:rotate(360deg)}}
+.error-box{margin-top:22px;padding:30px;border:1px dashed var(--line);border-radius:18px;text-align:center;
+  color:var(--muted);line-height:1.8}
+.error-box .btn{margin-top:14px}
+.empty-box{margin-top:22px;padding:44px 20px;text-align:center;color:var(--muted);line-height:1.9}
+.more-row{display:flex;justify-content:center;margin-top:26px}
+
+/* メンバー行 */
+.member-row{display:flex;gap:14px;overflow-x:auto;padding:16px 2px 8px;scrollbar-width:thin}
+.member-card{flex:none;width:210px;background:var(--surface);border:1px solid var(--line);border-radius:16px;
+  padding:14px;cursor:pointer;position:relative;transition:transform .2s,border-color .2s}
+.member-card:hover{transform:translateY(-3px);border-color:var(--accent)}
+.member-card.off{opacity:.55}
+.member-card .mc-head{display:flex;align-items:center;gap:10px}
+.member-card img.av{width:44px;height:44px;border-radius:50%;object-fit:cover;background:var(--surface2)}
+.member-card .mc-name{font-weight:900;font-size:15px}
+.member-card .mc-login{color:var(--muted);font-size:11.5px}
+.member-card .mc-title{margin-top:10px;font-size:12.5px;line-height:1.55;color:var(--muted);min-height:38px;
+  display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
+.member-card .mc-meta{margin-top:8px;display:flex;gap:8px;align-items:center;font-size:12px;font-weight:800;white-space:nowrap}
+.member-card .mc-meta .mc-game{color:var(--muted);font-weight:700;overflow:hidden;text-overflow:ellipsis}
+.pill-live{background:var(--live);color:#fff;padding:2px 8px;border-radius:6px;font-size:11px;letter-spacing:.06em}
+.pill-off{background:var(--chip);color:var(--muted);padding:2px 8px;border-radius:6px;font-size:11px}
+
+/* カテゴリ */
+.cat-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(150px,1fr));gap:20px 16px;margin-top:18px}
+.cat-card{cursor:pointer}
+.cat-card .boxart{border-radius:10px;overflow:hidden;background:var(--surface2);aspect-ratio:3/4}
+.cat-card .boxart img{width:100%;height:100%;object-fit:cover;transition:transform .35s}
+.cat-card:hover .boxart img{transform:scale(1.05)}
+.cat-card .cat-name{margin-top:9px;font-weight:800;font-size:14px;line-height:1.4}
+.cat-card .cat-meta{color:var(--muted);font-size:12px;margin-top:3px}
+
+/* 検索結果チャンネル */
+.chan-list{display:flex;flex-direction:column;gap:12px;margin-top:16px}
+.chan-row{display:flex;gap:14px;align-items:center;background:var(--surface);border:1px solid var(--line);
+  border-radius:16px;padding:14px 16px;cursor:pointer}
+.chan-row:hover{border-color:var(--accent)}
+.chan-row img.av{width:56px;height:56px;border-radius:50%;object-fit:cover;background:var(--surface2);flex:none}
+.chan-row .cr-name{font-weight:900;font-size:16px;display:flex;gap:8px;align-items:center;flex-wrap:wrap}
+.chan-row .cr-meta{color:var(--muted);font-size:12.5px;margin-top:3px;line-height:1.6}
+.chan-row .cr-title{font-size:13px;margin-top:4px;color:var(--text);
+  display:-webkit-box;-webkit-line-clamp:1;-webkit-box-orient:vertical;overflow:hidden}
+
+/* 視聴ページ */
+.watch-layout{display:grid;grid-template-columns:minmax(0,1fr) 370px;gap:22px;align-items:start}
+.player-shell{background:#000;border-radius:14px;overflow:hidden;position:relative;aspect-ratio:16/9;
+  box-shadow:var(--shadow)}
+.player-shell iframe{width:100%;height:100%;border:none;display:block;background:#000}
+.player-shell .tw-embed{width:100%;height:100%}
+.player-shell .tw-embed iframe{width:100%;height:100%}
+#danmakuCanvas{position:absolute;inset:0;width:100%;height:100%;pointer-events:none;z-index:3}
+.danmaku-status{position:absolute;left:10px;top:10px;z-index:4;background:rgba(0,0,0,.68);color:#fff;
+  font-size:11.5px;font-weight:800;padding:5px 10px;border-radius:8px;display:none;pointer-events:none}
+.danmaku-status.show{display:block}
+.chat-frame{width:100%;height:100%;min-height:480px;border:1px solid var(--line);border-radius:14px;background:var(--surface)}
+.side-panel{background:var(--surface);border:1px solid var(--line);border-radius:14px;padding:16px}
+.side-panel h3{font-size:14px;font-weight:900;margin-bottom:10px}
+.chat-log{height:420px;overflow-y:auto;display:flex;flex-direction:column;gap:5px;font-size:13px;line-height:1.55}
+.chat-log .cl-item{word-break:break-word}
+.chat-log .cl-name{font-weight:900}
+.mode-bar{display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin-top:14px}
+.watch-title{font-size:21px;font-weight:900;line-height:1.5;margin-top:16px}
+.watch-meta{color:var(--muted);font-size:13px;margin-top:8px;line-height:1.8}
+.watch-meta b{color:var(--text)}
+.owner-row{display:flex;align-items:center;gap:12px;margin-top:16px;flex-wrap:wrap}
+.owner-row img.av{width:52px;height:52px;border-radius:50%;object-fit:cover;background:var(--surface2);cursor:pointer}
+.owner-name{font-weight:900;font-size:17px;cursor:pointer}
+.owner-name:hover{color:var(--accent2)}
+.owner-sub{color:var(--muted);font-size:12.5px;margin-top:2px}
+.action-row{display:flex;gap:9px;flex-wrap:wrap;margin-left:auto}
+.desc-box{margin-top:16px;background:var(--surface);border:1px solid var(--line);border-radius:14px;
+  padding:16px 18px;font-size:13.5px;line-height:1.85;white-space:pre-wrap;word-break:break-word}
+.set-panel{background:var(--surface);border:1px solid var(--line);border-radius:14px;padding:16px;margin-top:16px;display:none}
+.set-panel.show{display:block}
+.set-panel h3{font-size:14px;font-weight:900;margin-bottom:8px}
+.set-row{display:flex;align-items:center;gap:12px;padding:9px 0;border-top:1px solid var(--line);font-size:13.5px}
+.set-row:first-of-type{border-top:none}
+.set-row label{flex:1;font-weight:700}
+.set-row input[type="range"]{accent-color:var(--accent);width:150px}
+.set-row input[type="text"]{flex:1;min-width:0;height:38px;border-radius:9px;border:1px solid var(--line);
+  background:var(--bg2);color:var(--text);padding:0 12px;outline:none}
+.set-row .val{width:44px;text-align:right;font-weight:800;color:var(--muted)}
+.switch{position:relative;width:50px;height:28px;flex:none;cursor:pointer}
+.switch input{opacity:0;width:0;height:0}
+.switch i{position:absolute;inset:0;border-radius:99px;background:var(--surface2);transition:.25s}
+.switch i::after{content:"";position:absolute;left:3px;top:3px;width:22px;height:22px;border-radius:50%;
+  background:#fff;transition:.25s}
+.switch input:checked + i{background:linear-gradient(120deg,#9146ff,#772ce8)}
+.switch input:checked + i::after{transform:translateX(22px)}
+.heat-wrap{margin-top:16px;background:var(--surface);border:1px solid var(--line);border-radius:14px;padding:16px}
+.heat-wrap h3{font-size:14px;font-weight:900;display:flex;gap:8px;align-items:center;flex-wrap:wrap}
+.heat-wrap h3 small{color:var(--muted);font-weight:700;font-size:11.5px}
+#heatCanvas{width:100%;height:84px;display:block;margin-top:12px;cursor:pointer}
+.heat-times{display:flex;justify-content:space-between;color:var(--muted);font-size:11px;margin-top:5px;font-weight:700}
+.top-moments{display:flex;gap:8px;flex-wrap:wrap;margin-top:12px}
+
+/* チャンネル */
+.chan-head{position:relative;border-radius:18px;overflow:hidden;background:var(--surface);border:1px solid var(--line)}
+.chan-banner{height:150px;background:var(--accent-grad);background-size:cover;background-position:center}
+.chan-head-body{display:flex;gap:18px;align-items:flex-end;padding:0 22px 20px;margin-top:-44px;flex-wrap:wrap}
+.chan-head-body img.av{width:104px;height:104px;border-radius:50%;object-fit:cover;border:4px solid var(--surface);background:var(--surface2)}
+.chan-head-info{flex:1;min-width:220px;padding-top:48px}
+.chan-head-info h1{font-size:26px;font-weight:900;display:flex;gap:10px;align-items:center;flex-wrap:wrap}
+.chan-head-info .ch-meta{color:var(--muted);font-size:13px;margin-top:5px;line-height:1.7}
+
+/* マルチ */
+.multi-grid{display:grid;grid-template-columns:1fr 1fr;gap:16px;margin-top:18px}
+.multi-grid.single{grid-template-columns:1fr}
+.multi-cell{background:var(--surface);border:1px solid var(--line);border-radius:14px;overflow:hidden}
+.multi-cell .player-shell{border-radius:0;box-shadow:none}
+.multi-bar{display:flex;align-items:center;gap:10px;padding:10px 14px}
+.multi-bar .mb-name{font-weight:900;flex:1;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.multi-add{display:flex;gap:10px;flex-wrap:wrap;align-items:center;margin-top:16px}
+.multi-add input{height:44px;border-radius:10px;border:1px solid var(--line);background:var(--surface);
+  color:var(--text);padding:0 14px;font-size:14px;outline:none;min-width:220px}
+.multi-add input:focus{border-color:var(--accent)}
+
+/* トースト */
+#toast{position:fixed;left:50%;bottom:96px;transform:translate(-50%,20px);z-index:150;
+  background:var(--surface2);color:var(--text);border:1px solid var(--line);padding:13px 20px;border-radius:13px;
+  font-weight:800;font-size:14px;box-shadow:var(--shadow);opacity:0;pointer-events:none;transition:.3s;max-width:90vw;text-align:center}
+#toast.show{opacity:1;transform:translate(-50%,0)}
+
+/* レスポンシブ */
+@media (max-width:1100px){
+  .watch-layout{grid-template-columns:1fr}
+  .chat-frame{min-height:420px}
+}
+@media (max-width:820px){
+  .sidebar{display:none}
+  .main{padding:18px 16px 110px}
+  .brand-name{display:none}
+  .grid{grid-template-columns:repeat(auto-fill,minmax(210px,1fr))}
+  .multi-grid{grid-template-columns:1fr}
+  .bottom-nav{display:flex;position:fixed;left:0;right:0;bottom:0;z-index:80;
+    background:color-mix(in srgb,var(--bg) 92%,transparent);backdrop-filter:blur(14px);
+    border-top:1px solid var(--line);padding:8px 6px calc(8px + env(safe-area-inset-bottom))}
+  .bottom-nav button{flex:1;display:flex;flex-direction:column;align-items:center;gap:3px;
+    font-size:10.5px;font-weight:800;color:var(--muted);padding:6px 0;border-radius:10px}
+  .bottom-nav button.on{color:var(--accent2)}
+  .bottom-nav svg.ic{width:23px;height:23px}
+  .chan-head-body{margin-top:-34px}
+  .chan-head-body img.av{width:80px;height:80px}
+}
+</style>
+</head>
+<body>
+
+<div id="splash">
+  <div class="logo-mark">w</div>
+  <div class="splash-title">どわーw<span>ツイッチ</span></div>
+  <div class="splash-bar"><i id="splashBar"></i></div>
+  <div class="splash-status" id="splashStatus">INITIALIZING...</div>
+</div>
+
+<div id="login">
+  <form class="login-card" id="loginCard">
+    <div class="logo-mark">w</div>
+    <div class="login-title">どわーw<span>ツイッチ</span></div>
+    <div class="login-sub">共通パスワードを入れてね。<br>Twitchの配信を、コメントを流しながら見れるサイト。</div>
+    <input id="pwInput" type="password" placeholder="パスワード" autocomplete="current-password">
+    <label class="remember"><input type="checkbox" id="rememberCheck" checked> この端末では30日間ログインを保持する</label>
+    <button class="btn-primary" type="submit">入場する</button>
+    <div class="login-error" id="loginError"></div>
+  </form>
+</div>
+
+<div id="app">
+  <header class="topbar">
+    <button class="icon-btn" id="menuBtn" aria-label="メニュー"></button>
+    <div class="brand" id="brandBtn">
+      <div class="brand-mark">w</div>
+      <div class="brand-name">どわーw<span>ツイッチ</span></div>
+    </div>
+    <div class="search-wrap">
+      <div class="search-box">
+        <input id="searchInput" type="search" placeholder="配信者・カテゴリを検索" autocomplete="off">
+        <button class="search-btn" id="searchBtn" aria-label="検索"></button>
+      </div>
+      <div class="suggest" id="suggestBox"></div>
+    </div>
+    <button class="icon-btn" id="themeBtn" aria-label="テーマ切替"></button>
+  </header>
+  <div class="layout">
+    <aside class="sidebar" id="sidebar"></aside>
+    <main class="main" id="main"></main>
+  </div>
+  <nav class="bottom-nav" id="bottomNav"></nav>
+</div>
+
+<div id="toast"></div>
+
+<script>
+"use strict";
+const $ = (s, r=document) => r.querySelector(s);
+const $$ = (s, r=document) => [...r.querySelectorAll(s)];
+const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+
+const ICONS = {
+  menu:'<svg class="ic" viewBox="0 0 24 24"><path d="M4 7h16M4 12h16M4 17h16"/></svg>',
+  search:'<svg class="ic" viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>',
+  home:'<svg class="ic" viewBox="0 0 24 24"><path d="M4 11 12 4l8 7v9h-6v-6H10v6H4z"/></svg>',
+  grid:'<svg class="ic" viewBox="0 0 24 24"><rect x="4" y="4" width="7" height="7" rx="1.5"/><rect x="13" y="4" width="7" height="7" rx="1.5"/><rect x="4" y="13" width="7" height="7" rx="1.5"/><rect x="13" y="13" width="7" height="7" rx="1.5"/></svg>',
+  multi:'<svg class="ic" viewBox="0 0 24 24"><rect x="3" y="5" width="8" height="7" rx="1.5"/><rect x="13" y="5" width="8" height="7" rx="1.5"/><rect x="3" y="14" width="8" height="6" rx="1.5"/><rect x="13" y="14" width="8" height="6" rx="1.5"/></svg>',
+  heart:'<svg class="ic" viewBox="0 0 24 24"><path d="M12 20.5C6 16.5 3 13.3 3 9.6 3 6.8 5.2 5 7.7 5c1.7 0 3.3.9 4.3 2.4C13 5.9 14.6 5 16.3 5 18.8 5 21 6.8 21 9.6c0 3.7-3 6.9-9 10.9z"/></svg>',
+  history:'<svg class="ic" viewBox="0 0 24 24"><path d="M4 12a8 8 0 1 1 2.3 5.6M4 18v-5h5"/><path d="M12 8v4l3 2"/></svg>',
+  gear:'<svg class="ic" viewBox="0 0 24 24"><circle cx="12" cy="12" r="3.2"/><path d="M12 2.8v3M12 18.2v3M2.8 12h3M18.2 12h3M5.5 5.5l2.1 2.1M16.4 16.4l2.1 2.1M18.5 5.5l-2.1 2.1M7.6 16.4l-2.1 2.1"/></svg>',
+  sun:'<svg class="ic" viewBox="0 0 24 24"><circle cx="12" cy="12" r="4"/><path d="M12 2.5v2.5M12 19v2.5M2.5 12H5M19 12h2.5M5 5l1.8 1.8M17.2 17.2 19 19M19 5l-1.8 1.8M6.8 17.2 5 19"/></svg>',
+  moon:'<svg class="ic" viewBox="0 0 24 24"><path d="M20 14.5A8.5 8.5 0 1 1 9.5 4a7 7 0 0 0 10.5 10.5z"/></svg>',
+  play:'<svg class="ic" viewBox="0 0 24 24"><path d="M7 4.5v15l13-7.5z"/></svg>',
+  eye:'<svg class="ic" viewBox="0 0 24 24"><path d="M2.5 12S6 5.5 12 5.5 21.5 12 21.5 12 18 18.5 12 18.5 2.5 12 2.5 12z"/><circle cx="12" cy="12" r="3"/></svg>',
+  chat:'<svg class="ic" viewBox="0 0 24 24"><path d="M4 5h16v11H9l-5 4z"/></svg>',
+  danmaku:'<svg class="ic" viewBox="0 0 24 24"><path d="M3 6h13M8 12h13M5 18h11"/></svg>',
+  plus:'<svg class="ic" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg>',
+  x:'<svg class="ic" viewBox="0 0 24 24"><path d="m6 6 12 12M18 6 6 18"/></svg>',
+  vol:'<svg class="ic" viewBox="0 0 24 24"><path d="M4 10v4h4l5 4V6l-5 4zM16.5 9a4.5 4.5 0 0 1 0 6"/></svg>',
+  volOff:'<svg class="ic" viewBox="0 0 24 24"><path d="M4 10v4h4l5 4V6l-5 4zM16 9.5l5 5M21 9.5l-5 5"/></svg>',
+  fire:'<svg class="ic" viewBox="0 0 24 24"><path d="M12 3c1 4-4 5.5-4 10a4.5 4.5 0 0 0 9 0c0-2-1-3.5-2-5-.3 1.2-1 2-2 2.5C13.5 7.5 13 5 12 3z"/></svg>',
+};
+$("#menuBtn").innerHTML = ICONS.menu;
+$("#searchBtn").innerHTML = ICONS.search;
+
+/* ---------- 状態・保存 ---------- */
+const store = {
+  get(k, d){ try{ const v = localStorage.getItem("dowatw:" + k); return v ? JSON.parse(v) : d; }catch(e){ return d; } },
+  set(k, v){ try{ localStorage.setItem("dowatw:" + k, JSON.stringify(v)); }catch(e){} },
+};
+let settings = Object.assign({
+  theme:"dark", danmaku:true, danmakuSpeed:1, danmakuOpacity:.92,
+  danmakuSize:1, ngWords:"", chatMode:"danmaku", // danmaku | chat | both | none
+}, store.get("settings", {}));
+let favorites = store.get("favorites", []);   // [{login, displayName, avatar}]
+let historyList = store.get("history", []);   // [{kind, login/id/slug, title, thumb, at}]
+let searchHistory = store.get("searchHistory", []);
+let multiList = store.get("multi", []);       // [login]
+let helixMode = false;
+let dorokusaCache = [];
+
+function saveSettings(){ store.set("settings", settings); applyTheme(); }
+function applyTheme(){
+  document.documentElement.dataset.theme = settings.theme;
+  $("#themeBtn").innerHTML = settings.theme === "dark" ? ICONS.sun : ICONS.moon;
+}
+let toastTimer = null;
+function toast(msg){
+  const t = $("#toast"); t.textContent = msg; t.classList.add("show");
+  clearTimeout(toastTimer); toastTimer = setTimeout(() => t.classList.remove("show"), 2600);
+}
+function fmtNum(n){
+  if(n == null || isNaN(n)) return "—";
+  n = Number(n);
+  if(n >= 100000000) return (n/100000000).toFixed(1).replace(/\.0$/,"") + "億";
+  if(n >= 10000) return (n/10000).toFixed(1).replace(/\.0$/,"") + "万";
+  return n.toLocaleString("ja-JP");
+}
+function fmtDur(sec){
+  if(sec == null || isNaN(sec)) return "";
+  sec = Math.floor(sec);
+  const h = Math.floor(sec/3600), m = Math.floor(sec%3600/60), s = sec%60;
+  return h ? `${h}:${String(m).padStart(2,"0")}:${String(s).padStart(2,"0")}`
+           : `${m}:${String(s).padStart(2,"0")}`;
+}
+function fmtDate(iso){
+  if(!iso) return "";
+  const d = new Date(iso); if(isNaN(d)) return "";
+  const diff = (Date.now() - d) / 1000;
+  if(diff < 3600) return Math.max(1, Math.floor(diff/60)) + "分前";
+  if(diff < 86400) return Math.floor(diff/3600) + "時間前";
+  if(diff < 86400*30) return Math.floor(diff/86400) + "日前";
+  return `${d.getFullYear()}/${d.getMonth()+1}/${d.getDate()}`;
+}
+function fmtElapsed(iso){
+  if(!iso) return "";
+  const sec = Math.floor((Date.now() - new Date(iso)) / 1000);
+  if(sec < 0 || isNaN(sec)) return "";
+  const h = Math.floor(sec/3600), m = Math.floor(sec%3600/60);
+  return h ? `${h}時間${m}分` : `${m}分`;
+}
+async function apiGet(path){
+  const res = await fetch(path, {headers:{"Accept":"application/json"}});
+  let data = {};
+  try{ data = await res.json(); }catch(e){}
+  if(res.status === 401){ showLogin(); throw new Error("ログインが必要です"); }
+  if(!res.ok) throw new Error(data.error || ("取得に失敗しました (" + res.status + ")"));
+  if(typeof data.helix === "boolean") helixMode = data.helix;
+  return data;
+}
+const parentHost = () => location.hostname || "localhost";
+
+/* ---------- スプラッシュ / ログイン ---------- */
+function setSplash(pct, text, ready=false){
+  $("#splashBar").style.width = pct + "%";
+  const st = $("#splashStatus");
+  st.textContent = text; st.classList.toggle("ready", ready);
+}
+async function checkSessionWithRetry(){
+  // Render無料枠のコールドスタート対策: 起きるまで再試行する
+  for(let i = 0; i < 40; i++){
+    try{
+      const res = await fetch("/api/session", {headers:{"Accept":"application/json"}});
+      if(res.ok){
+        const data = await res.json();
+        helixMode = !!data.helix;
+        return data;
+      }
+    }catch(e){}
+    setSplash(Math.min(88, 18 + i * 4), i < 2 ? "INITIALIZING..." : "WAKING UP SERVER...");
+    await new Promise(r => setTimeout(r, 1500));
+  }
+  return {authed:false};
+}
+function showLogin(){
+  teardownView();
+  $("#app").classList.remove("show");
+  $("#login").classList.add("show");
+  setTimeout(() => $("#pwInput").focus(), 60);
+}
+function enterApp(){
+  $("#login").classList.remove("show");
+  $("#app").classList.add("show");
+  renderSidebar(); renderBottomNav(); route();
+  refreshSidebarMembers();
+}
+$("#loginCard").addEventListener("submit", async e => {
+  e.preventDefault();
+  const pw = $("#pwInput").value;
+  const err = $("#loginError"); err.textContent = "";
+  try{
+    const res = await fetch("/api/login", {
+      method:"POST", headers:{"Content-Type":"application/json"},
+      body: JSON.stringify({password:pw, remember:$("#rememberCheck").checked}),
+    });
+    const data = await res.json().catch(() => ({}));
+    if(!res.ok) throw new Error(data.error || "ログインに失敗しました");
+    $("#pwInput").value = "";
+    enterApp();
+  }catch(ex){
+    err.textContent = ex.message;
+    const card = $("#loginCard");
+    card.classList.remove("shake"); void card.offsetWidth; card.classList.add("shake");
+  }
+});
+async function logout(){
+  try{ await fetch("/api/logout", {method:"POST"}); }catch(e){}
+  location.hash = "#/";
+  showLogin();
+}
+
+/* ---------- ナビ ---------- */
+const NAV = [
+  {hash:"/", label:"ホーム", icon:"home"},
+  {hash:"/categories", label:"カテゴリ", icon:"grid"},
+  {hash:"/multi", label:"マルチ視聴", icon:"multi"},
+  {hash:"/favorites", label:"お気に入り", icon:"heart"},
+  {hash:"/history", label:"履歴", icon:"history"},
+  {hash:"/settings", label:"設定", icon:"gear"},
+];
+function currentRoute(){
+  const h = location.hash.replace(/^#/, "") || "/";
+  const [path, qs] = h.split("?");
+  return {path, params:new URLSearchParams(qs || "")};
+}
+function navOn(){
+  const {path} = currentRoute();
+  $$("[data-nav]").forEach(b => b.classList.toggle("on",
+    b.dataset.nav === path || (b.dataset.nav === "/" && path === "/")));
+}
+function renderSidebar(){
+  const sb = $("#sidebar");
+  sb.innerHTML = NAV.map(n =>
+    `<button class="nav-item" data-nav="${n.hash}">${ICONS[n.icon]}${n.label}${
+      n.hash === "/favorites" && favorites.length ? `<span class="cnt">${favorites.length}</span>` : ""}</button>`
+  ).join("") + `<div class="nav-sec">DOROKUSA</div><div id="sideMembers">
+    <div class="loading-row" style="padding:8px 12px"><div class="spinner"></div>確認中…</div></div>
+    <div class="nav-sec">データ取得</div>
+    <div style="padding:4px 14px;color:var(--muted);font-size:12px;line-height:1.7" id="sideSource">
+      ${helixMode ? "公式Helix API" : "キー無し（公開GraphQL）"}</div>`;
+  $$("[data-nav]", sb).forEach(b => b.onclick = () => { location.hash = "#" + b.dataset.nav; });
+  navOn();
+  renderSidebarMembers();
+}
+function renderSidebarMembers(){
+  const box = $("#sideMembers"); if(!box) return;
+  if(!dorokusaCache.length) return;
+  box.innerHTML = dorokusaCache.map(m => `
+    <button class="side-member ${m.stream ? "" : "off"}" data-login="${esc(m.login)}">
+      <img src="${esc(m.avatar)}" alt="" loading="lazy" onerror="this.style.visibility='hidden'">
+      <span style="flex:1;min-width:0">
+        <span class="sm-name">${esc(m.label || m.displayName)}</span><br>
+        <span class="sm-sub">${m.stream ? "視聴者 " + fmtNum(m.stream.viewers) + "人" : "オフライン"}</span>
+      </span>
+      ${m.stream ? '<span class="live-dot"></span>' : ""}
+    </button>`).join("");
+  $$(".side-member", box).forEach(b => b.onclick = () => {
+    const m = dorokusaCache.find(x => x.login === b.dataset.login);
+    location.hash = m && m.stream ? "#/watch?login=" + b.dataset.login
+                                  : "#/channel?login=" + b.dataset.login;
+  });
+}
+async function refreshSidebarMembers(){
+  try{
+    const data = await apiGet("/api/home");
+    dorokusaCache = data.dorokusa || [];
+    renderSidebarMembers();
+    const src = $("#sideSource");
+    if(src) src.textContent = data.source || src.textContent;
+  }catch(e){}
+}
+function renderBottomNav(){
+  const bn = $("#bottomNav");
+  bn.innerHTML = NAV.filter(n => n.hash !== "/history").map(n =>
+    `<button data-nav="${n.hash}">${ICONS[n.icon]}${n.label}</button>`).join("");
+  $$("[data-nav]", bn).forEach(b => b.onclick = () => { location.hash = "#" + b.dataset.nav; });
+  navOn();
+}
+$("#menuBtn").onclick = () => $("#sidebar").classList.toggle("hidden");
+$("#brandBtn").onclick = () => { location.hash = "#/"; };
+$("#themeBtn").onclick = () => {
+  settings.theme = settings.theme === "dark" ? "light" : "dark";
+  saveSettings(); toast(settings.theme === "dark" ? "ダークテーマ" : "ライトテーマ");
+};
+
+/* ---------- 検索サジェスト ---------- */
+function doSearch(q){
+  q = q.trim(); if(!q) return;
+  searchHistory = [q, ...searchHistory.filter(x => x !== q)].slice(0, 12);
+  store.set("searchHistory", searchHistory);
+  hideSuggest();
+  location.hash = "#/search?q=" + encodeURIComponent(q);
+}
+function hideSuggest(){ $("#suggestBox").classList.remove("show"); }
+function showSuggest(){
+  const box = $("#suggestBox");
+  const q = $("#searchInput").value.trim();
+  const items = searchHistory.filter(x => !q || x.includes(q)).slice(0, 8);
+  if(!items.length){ hideSuggest(); return; }
+  box.innerHTML = items.map(x =>
+    `<button class="suggest-item" data-q="${esc(x)}">${ICONS.history}${esc(x)}<small>検索履歴</small></button>`).join("");
+  box.classList.add("show");
+  $$(".suggest-item", box).forEach(b => b.onclick = () => {
+    $("#searchInput").value = b.dataset.q; doSearch(b.dataset.q);
+  });
+}
+$("#searchBtn").onclick = () => doSearch($("#searchInput").value);
+$("#searchInput").addEventListener("keydown", e => {
+  if(e.key === "Enter") doSearch(e.target.value);
+});
+$("#searchInput").addEventListener("focus", showSuggest);
+$("#searchInput").addEventListener("input", showSuggest);
+document.addEventListener("click", e => {
+  if(!e.target.closest(".search-wrap")) hideSuggest();
+});
+
+/* ---------- 共通パーツ ---------- */
+function skeletonGrid(n=12){
+  return `<div class="grid">${'<div class="skeleton"></div>'.repeat(n)}</div>`;
+}
+function errorBox(msg, retryId){
+  return `<div class="error-box">取得に失敗しました。<br>${esc(msg)}<br>
+    <button class="btn accent" id="${retryId}">再試行する</button></div>`;
+}
+function bindRetry(id, fn){
+  const b = document.getElementById(id);
+  if(b) b.onclick = fn;
+}
+function streamCard(s){
+  return `<div class="card" data-watch="${esc(s.login)}" tabindex="0">
+    <div class="thumb-wrap">
+      <img src="${esc(s.thumbnail)}" alt="" loading="lazy" onerror="this.style.opacity=0">
+      <span class="badge-live">LIVE</span>
+      <span class="badge-viewers">視聴者 ${fmtNum(s.viewers)}人</span>
+    </div>
+    <div class="card-row">
+      <img class="av" src="${esc(s.avatar)}" alt="" loading="lazy" data-channel="${esc(s.login)}" onerror="this.style.visibility='hidden'">
+      <div style="min-width:0">
+        <div class="card-title">${esc(s.title || "（タイトルなし）")}</div>
+        <div class="card-meta"><b>${esc(s.displayName)}</b><br>
+          ${s.game ? `<span class="game-link" data-category="${esc(s.gameId)}" data-catname="${esc(s.game)}">${esc(s.game)}</span>` : ""}
+          ${s.startedAt ? " ・ " + fmtElapsed(s.startedAt) + "経過" : ""}</div>
+        ${s.tags && s.tags.length ? `<div class="tag-row">${s.tags.slice(0,3).map(t => `<span class="tag">${esc(t)}</span>`).join("")}</div>` : ""}
+      </div>
+    </div>
+  </div>`;
+}
+function vodCard(v){
+  return `<div class="card" data-vod="${esc(v.id)}" tabindex="0">
+    <div class="thumb-wrap">
+      <img src="${esc(v.thumbnail)}" alt="" loading="lazy" onerror="this.style.opacity=0">
+      ${v.duration ? `<span class="dur">${fmtDur(v.duration)}</span>` : ""}
+    </div>
+    <div class="card-title" style="margin-top:10px">${esc(v.title)}</div>
+    <div class="card-meta">${v.ownerName ? `<b>${esc(v.ownerName)}</b> ・ ` : ""}再生 ${fmtNum(v.views)}回 ・ ${fmtDate(v.publishedAt)}${v.game ? " ・ " + esc(v.game) : ""}</div>
+  </div>`;
+}
+function clipCard(c){
+  return `<div class="card" data-clip="${esc(c.slug)}" tabindex="0">
+    <div class="thumb-wrap">
+      <img src="${esc(c.thumbnail)}" alt="" loading="lazy" onerror="this.style.opacity=0">
+      ${c.duration ? `<span class="dur">${fmtDur(c.duration)}</span>` : ""}
+    </div>
+    <div class="card-title" style="margin-top:10px">${esc(c.title)}</div>
+    <div class="card-meta">${c.ownerName ? `<b>${esc(c.ownerName)}</b> ・ ` : ""}再生 ${fmtNum(c.views)}回 ・ ${fmtDate(c.createdAt)}${c.curator ? " ・ 作成 " + esc(c.curator) : ""}</div>
+  </div>`;
+}
+function categoryCard(c){
+  return `<div class="cat-card" data-category="${esc(c.id)}" data-catname="${esc(c.displayName)}" tabindex="0">
+    <div class="boxart"><img src="${esc(c.boxArt)}" alt="" loading="lazy" onerror="this.style.opacity=0"></div>
+    <div class="cat-name">${esc(c.displayName)}</div>
+    <div class="cat-meta">${c.viewers != null ? "視聴者 " + fmtNum(c.viewers) + "人" : ""}</div>
+  </div>`;
+}
+function memberCard(m){
+  const s = m.stream;
+  return `<div class="member-card ${s ? "" : "off"}" data-member="${esc(m.login)}" data-live="${s ? 1 : 0}" tabindex="0">
+    <div class="mc-head">
+      <img class="av" src="${esc(m.avatar)}" alt="" loading="lazy" onerror="this.style.visibility='hidden'">
+      <div style="min-width:0">
+        <div class="mc-name">${esc(m.label || m.displayName)}</div>
+        <div class="mc-login">${esc(m.displayName)} ・ ${esc(m.login)}</div>
+      </div>
+    </div>
+    <div class="mc-title">${s ? esc(s.title) : "今は配信してない"}</div>
+    <div class="mc-meta">${s
+      ? `<span class="pill-live">LIVE</span><span>視聴者 ${fmtNum(s.viewers)}人</span>`
+      : `<span class="pill-off">オフライン</span>`}
+      ${s && s.game ? `<span class="mc-game">${esc(s.game)}</span>` : ""}</div>
+  </div>`;
+}
+function bindCards(root){
+  $$("[data-watch]", root).forEach(el => {
+    el.onclick = e => {
+      if(e.target.closest("[data-channel],[data-category]")) return;
+      location.hash = "#/watch?login=" + encodeURIComponent(el.dataset.watch);
+    };
+  });
+  $$("[data-channel]", root).forEach(el => {
+    el.onclick = e => { e.stopPropagation();
+      location.hash = "#/channel?login=" + encodeURIComponent(el.dataset.channel); };
+  });
+  $$("[data-category]", root).forEach(el => {
+    el.onclick = e => { e.stopPropagation();
+      location.hash = "#/category?id=" + encodeURIComponent(el.dataset.category) +
+                      "&name=" + encodeURIComponent(el.dataset.catname || ""); };
+  });
+  $$("[data-vod]", root).forEach(el => {
+    el.onclick = () => { location.hash = "#/vod?id=" + encodeURIComponent(el.dataset.vod); };
+  });
+  $$("[data-clip]", root).forEach(el => {
+    el.onclick = () => { location.hash = "#/clip?slug=" + encodeURIComponent(el.dataset.clip); };
+  });
+  $$("[data-member]", root).forEach(el => {
+    el.onclick = () => {
+      location.hash = (el.dataset.live === "1" ? "#/watch?login=" : "#/channel?login=") +
+                      encodeURIComponent(el.dataset.member);
+    };
+  });
+}
+
+/* ---------- お気に入り / 履歴 ---------- */
+function isFav(login){ return favorites.some(f => f.login === login); }
+function toggleFav(ch){
+  if(isFav(ch.login)){
+    favorites = favorites.filter(f => f.login !== ch.login);
+    toast("お気に入りから外した");
+  }else{
+    favorites.unshift({login:ch.login, displayName:ch.displayName, avatar:ch.avatar || ""});
+    toast("お気に入りに追加した");
+  }
+  store.set("favorites", favorites);
+  renderSidebar();
+}
+function pushHistory(item){
+  historyList = [Object.assign({at:Date.now()}, item),
+    ...historyList.filter(h => !(h.kind === item.kind &&
+      (h.login || h.id || h.slug) === (item.login || item.id || item.slug)))].slice(0, 60);
+  store.set("history", historyList);
+}
+
+/* ---------- ホーム ---------- */
+async function viewHome(main){
+  main.innerHTML = `<h1 class="page-title">ホーム</h1>
+    <div class="source-note" id="homeSource">読み込み中…</div>
+    <h2 class="sec-title">DOROKUSA <small>配信中が上に出る</small></h2>
+    <div id="homeMembers"><div class="loading-row"><div class="spinner"></div>ライブ判定中…</div></div>
+    <div id="homeFavs"></div>
+    <h2 class="sec-title">日本語配信 <small>視聴者数が多い順</small></h2>
+    <div id="homeStreams">${skeletonGrid(12)}</div>
+    <div class="more-row"><button class="btn" id="homeMore" style="display:none">もっと見る</button></div>`;
+  let cursor = "";
+  async function load(){
+    try{
+      const data = await apiGet("/api/home");
+      dorokusaCache = data.dorokusa || [];
+      renderSidebarMembers();
+      $("#homeSource").textContent = "データ取得: " + data.source +
+        (data.helix ? "" : "（Helixキーを登録すると公式APIに切り替わる）");
+      $("#homeMembers").innerHTML =
+        `<div class="member-row">${dorokusaCache.map(memberCard).join("")}</div>`;
+      bindCards($("#homeMembers"));
+      $("#homeStreams").innerHTML = data.streams.length
+        ? `<div class="grid">${data.streams.map(streamCard).join("")}</div>`
+        : `<div class="empty-box">今、日本語配信が見つからなかった。</div>`;
+      bindCards($("#homeStreams"));
+      cursor = data.cursor || "";
+      $("#homeMore").style.display = data.hasNext ? "" : "none";
+      loadFavRow();
+    }catch(e){
+      $("#homeMembers").innerHTML = errorBox(e.message, "homeRetry");
+      $("#homeStreams").innerHTML = "";
+      bindRetry("homeRetry", load);
+    }
+  }
+  async function loadFavRow(){
+    const box = $("#homeFavs");
+    if(!favorites.length){ box.innerHTML = ""; return; }
+    try{
+      const logins = favorites.map(f => f.login).join(",");
+      const data = await apiGet("/api/users?logins=" + encodeURIComponent(logins));
+      const items = data.items.map(u => Object.assign({}, u,
+        {label:(favorites.find(f => f.login === u.login) || {}).displayName || u.displayName}));
+      items.sort((a,b) => (b.stream ? 1 : 0) - (a.stream ? 1 : 0));
+      box.innerHTML = `<h2 class="sec-title">お気に入り</h2>
+        <div class="member-row">${items.map(memberCard).join("")}</div>`;
+      bindCards(box);
+    }catch(e){ box.innerHTML = ""; }
+  }
+  $("#homeMore").onclick = async () => {
+    const btn = $("#homeMore");
+    btn.disabled = true; btn.textContent = "読み込み中…";
+    try{
+      const data = await apiGet("/api/streams?cursor=" + encodeURIComponent(cursor));
+      const grid = $("#homeStreams .grid");
+      if(grid){
+        grid.insertAdjacentHTML("beforeend", data.items.map(streamCard).join(""));
+        bindCards(grid);
+      }
+      cursor = data.cursor || "";
+      btn.style.display = data.hasNext ? "" : "none";
+    }catch(e){ toast(e.message); }
+    btn.disabled = false; btn.textContent = "もっと見る";
+  };
+  load();
+}
+
+/* ---------- カテゴリ ---------- */
+async function viewCategories(main){
+  main.innerHTML = `<h1 class="page-title">カテゴリ</h1>
+    <div class="source-note" id="catSource">読み込み中…</div>
+    <div id="catGrid">${skeletonGrid(12)}</div>
+    <div class="more-row"><button class="btn" id="catMore" style="display:none">もっと見る</button></div>`;
+  let cursor = "";
+  async function load(){
+    try{
+      const data = await apiGet("/api/categories");
+      $("#catSource").textContent = "データ取得: " + data.source + "（全言語の人気順）";
+      $("#catGrid").innerHTML = `<div class="cat-grid">${data.items.map(categoryCard).join("")}</div>`;
+      bindCards($("#catGrid"));
+      cursor = data.cursor || "";
+      $("#catMore").style.display = data.hasNext ? "" : "none";
+    }catch(e){
+      $("#catGrid").innerHTML = errorBox(e.message, "catRetry");
+      bindRetry("catRetry", load);
+    }
+  }
+  $("#catMore").onclick = async () => {
+    const btn = $("#catMore"); btn.disabled = true; btn.textContent = "読み込み中…";
+    try{
+      const data = await apiGet("/api/categories?cursor=" + encodeURIComponent(cursor));
+      const grid = $("#catGrid .cat-grid");
+      if(grid){ grid.insertAdjacentHTML("beforeend", data.items.map(categoryCard).join("")); bindCards(grid); }
+      cursor = data.cursor || "";
+      btn.style.display = data.hasNext ? "" : "none";
+    }catch(e){ toast(e.message); }
+    btn.disabled = false; btn.textContent = "もっと見る";
+  };
+  load();
+}
+
+async function viewCategory(main, params){
+  const id = params.get("id") || "";
+  const name = params.get("name") || "カテゴリ";
+  main.innerHTML = `<h1 class="page-title">${esc(name)}</h1>
+    <div class="source-note" id="catStreamSource">日本語配信を読み込み中…</div>
+    <div id="catStreams">${skeletonGrid(12)}</div>
+    <div class="more-row"><button class="btn" id="catStreamMore" style="display:none">もっと見る</button></div>`;
+  let cursor = "";
+  async function load(){
+    try{
+      const data = await apiGet("/api/streams?category=" + encodeURIComponent(id));
+      const cat = data.category;
+      if(cat) $(".page-title", main).textContent = cat.displayName;
+      $("#catStreamSource").textContent = "日本語配信・視聴者数順 / データ取得: " + data.source;
+      $("#catStreams").innerHTML = data.items.length
+        ? `<div class="grid">${data.items.map(streamCard).join("")}</div>`
+        : `<div class="empty-box">このカテゴリの日本語配信は今ないみたい。</div>`;
+      bindCards($("#catStreams"));
+      cursor = data.cursor || "";
+      $("#catStreamMore").style.display = data.hasNext ? "" : "none";
+    }catch(e){
+      $("#catStreams").innerHTML = errorBox(e.message, "catStreamRetry");
+      bindRetry("catStreamRetry", load);
+    }
+  }
+  $("#catStreamMore").onclick = async () => {
+    const btn = $("#catStreamMore"); btn.disabled = true; btn.textContent = "読み込み中…";
+    try{
+      const data = await apiGet("/api/streams?category=" + encodeURIComponent(id) +
+                                 "&cursor=" + encodeURIComponent(cursor));
+      const grid = $("#catStreams .grid");
+      if(grid){ grid.insertAdjacentHTML("beforeend", data.items.map(streamCard).join("")); bindCards(grid); }
+      cursor = data.cursor || "";
+      btn.style.display = data.hasNext ? "" : "none";
+    }catch(e){ toast(e.message); }
+    btn.disabled = false; btn.textContent = "もっと見る";
+  };
+  load();
+}
+
+/* ---------- 検索 ---------- */
+async function viewSearch(main, params){
+  const q = params.get("q") || "";
+  $("#searchInput").value = q;
+  main.innerHTML = `<h1 class="page-title">「${esc(q)}」の検索結果</h1>
+    <div class="source-note" id="searchSource">読み込み中…</div>
+    <div id="searchBody"><div class="loading-row"><div class="spinner"></div>探してる…</div></div>`;
+  async function load(){
+    try{
+      const data = await apiGet("/api/search?q=" + encodeURIComponent(q));
+      $("#searchSource").textContent = "データ取得: " + data.source;
+      const chans = data.channels || [], cats = data.categories || [];
+      let html = "";
+      if(chans.length){
+        html += `<h2 class="sec-title">配信者 <small>${chans.length}件・フォロワー順</small></h2>
+          <div class="chan-list">${chans.map(c => `
+            <div class="chan-row" data-chan="${esc(c.login)}" data-live="${c.stream ? 1 : 0}">
+              <img class="av" src="${esc(c.avatar)}" alt="" loading="lazy" onerror="this.style.visibility='hidden'">
+              <div style="min-width:0;flex:1">
+                <div class="cr-name">${esc(c.displayName)}
+                  ${c.stream ? '<span class="pill-live">LIVE</span>' : '<span class="pill-off">オフライン</span>'}
+                  <span style="color:var(--muted);font-size:12px;font-weight:700">${esc(c.login)}</span></div>
+                <div class="cr-meta">${c.followers != null ? "フォロワー " + fmtNum(c.followers) + "人" : ""}
+                  ${c.stream ? " ・ 視聴者 " + fmtNum(c.stream.viewers) + "人" +
+                    (c.stream.game ? " ・ " + esc(c.stream.game) : "") : ""}</div>
+                ${c.stream ? `<div class="cr-title">${esc(c.stream.title)}</div>` :
+                  (c.description ? `<div class="cr-title" style="color:var(--muted)">${esc(c.description)}</div>` : "")}
+              </div>
+            </div>`).join("")}</div>`;
+      }
+      if(cats.length){
+        html += `<h2 class="sec-title">カテゴリ</h2>
+          <div class="cat-grid">${cats.map(categoryCard).join("")}</div>`;
+      }
+      if(!chans.length && !cats.length){
+        html = `<div class="empty-box">「${esc(q)}」は見つからなかった。<br>別の言葉で探してみて。</div>`;
+      }
+      $("#searchBody").innerHTML = html;
+      bindCards($("#searchBody"));
+      $$("[data-chan]", $("#searchBody")).forEach(el => {
+        el.onclick = () => {
+          location.hash = (el.dataset.live === "1" ? "#/watch?login=" : "#/channel?login=") +
+                          encodeURIComponent(el.dataset.chan);
+        };
+      });
+    }catch(e){
+      $("#searchBody").innerHTML = errorBox(e.message, "searchRetry");
+      bindRetry("searchRetry", load);
+    }
+  }
+  load();
+}
+
+/* ---------- 弾幕エンジン（Canvas） ---------- */
+class Danmaku {
+  constructor(canvas){
+    this.canvas = canvas;
+    this.ctx = canvas.getContext("2d");
+    this.items = [];
+    this.queue = [];
+    this.lanes = [];
+    this.raf = null;
+    this.lastTs = 0;
+    this.spawnAcc = 0;
+    this.maxSpawnPerSec = 9;
+    this.resize = () => {
+      const r = canvas.parentElement.getBoundingClientRect();
+      const dpr = Math.min(2, window.devicePixelRatio || 1);
+      canvas.width = Math.max(320, r.width * dpr);
+      canvas.height = Math.max(180, r.height * dpr);
+      this.dpr = dpr;
+      this.laneH = Math.round(34 * settings.danmakuSize * dpr);
+      this.laneCount = Math.max(4, Math.floor(canvas.height / this.laneH));
+      this.lanes = new Array(this.laneCount).fill(0);
+    };
+    window.addEventListener("resize", this.resize);
+    this.resize();
+  }
+  ngHit(text){
+    const words = settings.ngWords.split(/[\s,、]+/).map(s => s.trim()).filter(Boolean);
+    return words.some(w => text.includes(w));
+  }
+  push(text, color){
+    if(!settings.danmaku || !text) return;
+    text = String(text).replace(/\s+/g, " ").trim().slice(0, 80);
+    if(!text || this.ngHit(text)) return;
+    if(this.queue.length > 240) this.queue.splice(0, this.queue.length - 240);
+    this.queue.push({text, color: color || "#ffffff"});
+  }
+  spawnOne(){
+    const q = this.queue.shift();
+    if(!q) return;
+    const {ctx, canvas, dpr} = this;
+    const fontPx = Math.round(25 * settings.danmakuSize * dpr);
+    ctx.font = `900 ${fontPx}px "Hiragino Kaku Gothic ProN","Noto Sans JP",sans-serif`;
+    const w = ctx.measureText(q.text).width;
+    const speed = (canvas.width + w) / (7.5 / settings.danmakuSpeed); // px/秒
+    // 空いているレーンを探す（右端が空いたレーン優先）
+    let lane = -1, bestFree = Infinity;
+    for(let i = 0; i < this.laneCount; i++){
+      if(this.lanes[i] < bestFree){ bestFree = this.lanes[i]; lane = i; }
+    }
+    if(lane < 0) return;
+    const now = performance.now() / 1000;
+    // そのレーンの最後の弾幕が画面内に入り切るまでは待たせる
+    if(this.lanes[lane] > now && this.queue.length < 200){
+      this.queue.unshift(q);
+      return;
+    }
+    this.lanes[lane] = now + (w + 60 * dpr) / speed;
+    this.items.push({
+      text:q.text, color:q.color, x:canvas.width + 10, w, speed,
+      y: lane * this.laneH + this.laneH * 0.78, fontPx,
+    });
+  }
+  start(){
+    if(this.raf) return;
+    const step = ts => {
+      this.raf = requestAnimationFrame(step);
+      const dt = Math.min(0.05, (ts - this.lastTs) / 1000 || 0.016);
+      this.lastTs = ts;
+      this.spawnAcc += dt * this.maxSpawnPerSec;
+      while(this.spawnAcc >= 1 && this.queue.length){
+        this.spawnAcc -= 1;
+        this.spawnOne();
+      }
+      const {ctx, canvas, dpr} = this;
+      ctx.clearRect(0, 0, canvas.width, canvas.height);
+      ctx.globalAlpha = settings.danmakuOpacity;
+      ctx.textBaseline = "alphabetic";
+      this.items = this.items.filter(it => it.x + it.w > -20);
+      for(const it of this.items){
+        it.x -= it.speed * dt;
+        ctx.font = `900 ${it.fontPx}px "Hiragino Kaku Gothic ProN","Noto Sans JP",sans-serif`;
+        ctx.lineWidth = Math.max(3, 4.5 * dpr);
+        ctx.strokeStyle = "rgba(0,0,0,.85)";
+        ctx.strokeText(it.text, it.x, it.y);
+        ctx.fillStyle = it.color;
+        ctx.fillText(it.text, it.x, it.y);
+      }
+      ctx.globalAlpha = 1;
+    };
+    this.raf = requestAnimationFrame(step);
+  }
+  clear(){ this.items = []; this.queue = []; }
+  destroy(){
+    if(this.raf) cancelAnimationFrame(this.raf);
+    this.raf = null;
+    window.removeEventListener("resize", this.resize);
+  }
+}
+
+/* ---------- ライブチャット受信（IRC WebSocket・匿名） ---------- */
+class LiveChat {
+  constructor(login, onMessage, onStatus){
+    this.login = login.toLowerCase();
+    this.onMessage = onMessage;
+    this.onStatus = onStatus;
+    this.ws = null;
+    this.closed = false;
+    this.retry = 0;
+    this.count = 0;
+  }
+  connect(){
+    if(this.closed) return;
+    this.onStatus("チャット接続中…");
+    let ws;
+    try{ ws = new WebSocket("wss://irc-ws.chat.twitch.tv:443"); }
+    catch(e){ this.scheduleRetry(); return; }
+    this.ws = ws;
+    ws.onopen = () => {
+      this.retry = 0;
+      ws.send("CAP REQ :twitch.tv/tags twitch.tv/commands");
+      ws.send("PASS SCHMOOPIIE");
+      ws.send("NICK justinfan" + Math.floor(10000 + Math.random() * 89999));
+      ws.send("JOIN #" + this.login);
+    };
+    ws.onmessage = ev => {
+      for(const line of String(ev.data).split("\r\n")){
+        if(!line) continue;
+        if(line.startsWith("PING")){ try{ ws.send("PONG :tmi.twitch.tv"); }catch(e){} continue; }
+        if(line.includes(" 366 ")){ this.onStatus("弾幕受信中"); continue; }
+        const m = line.match(/^(?:@([^ ]+) )?:([^!]+)![^ ]+ PRIVMSG #[^ ]+ :(.*)$/);
+        if(!m) continue;
+        const tags = {};
+        if(m[1]) for(const kv of m[1].split(";")){
+          const i = kv.indexOf("=");
+          if(i > 0) tags[kv.slice(0, i)] = kv.slice(i + 1);
+        }
+        this.count++;
+        this.onMessage({
+          name: tags["display-name"] || m[2],
+          text: m[3],
+          color: tags["color"] || "",
+        });
+      }
+    };
+    ws.onclose = ev => { if(!this.closed) this.scheduleRetry(ev && ev.code); };
+    ws.onerror = () => { try{ ws.close(); }catch(e){} };
+  }
+  scheduleRetry(code){
+    this.retry++;
+    const wait = Math.min(15000, 1500 * this.retry);
+    this.onStatus(`チャット切断（code ${code || "?"}）。再接続待ち…`);
+    setTimeout(() => this.connect(), wait);
+  }
+  close(){
+    this.closed = true;
+    if(this.ws){ try{ this.ws.close(); }catch(e){} this.ws = null; }
+  }
+}
+
+/* ---------- 視聴ページ共通 ---------- */
+let activeDanmaku = null;
+let activeChat = null;
+let activeTimers = [];
+function teardownView(){
+  if(activeDanmaku){ activeDanmaku.destroy(); activeDanmaku = null; }
+  if(activeChat){ activeChat.close(); activeChat = null; }
+  activeTimers.forEach(t => clearInterval(t));
+  activeTimers = [];
+  if(window.__vodPlayer){ try{ window.__vodPlayer.destroy && window.__vodPlayer.destroy(); }catch(e){} window.__vodPlayer = null; }
+}
+function danmakuSettingsPanel(){
+  return `<div class="set-panel" id="dmPanel">
+    <h3>弾幕設定</h3>
+    <div class="set-row"><label>弾幕を表示する</label>
+      <span class="switch"><input type="checkbox" id="dmOn" ${settings.danmaku ? "checked" : ""}><i></i></span></div>
+    <div class="set-row"><label>速度</label>
+      <input type="range" id="dmSpeed" min="0.5" max="2" step="0.1" value="${settings.danmakuSpeed}">
+      <span class="val" id="dmSpeedVal">${settings.danmakuSpeed}x</span></div>
+    <div class="set-row"><label>不透明度</label>
+      <input type="range" id="dmOpacity" min="0.2" max="1" step="0.05" value="${settings.danmakuOpacity}">
+      <span class="val" id="dmOpacityVal">${Math.round(settings.danmakuOpacity * 100)}%</span></div>
+    <div class="set-row"><label>文字サイズ</label>
+      <input type="range" id="dmSize" min="0.6" max="1.6" step="0.1" value="${settings.danmakuSize}">
+      <span class="val" id="dmSizeVal">${settings.danmakuSize}x</span></div>
+    <div class="set-row"><label>NGワード（空白区切り）</label>
+      <input type="text" id="dmNg" value="${esc(settings.ngWords)}" placeholder="例: 草 www"></div>
+  </div>`;
+}
+function bindDanmakuSettings(root){
+  const on = $("#dmOn", root); if(!on) return;
+  on.onchange = () => { settings.danmaku = on.checked; saveSettings();
+    if(!on.checked && activeDanmaku) activeDanmaku.clear(); };
+  const bind = (id, key, fmt, valId) => {
+    const el = $(id, root);
+    el.oninput = () => {
+      settings[key] = parseFloat(el.value);
+      $(valId, root).textContent = fmt(settings[key]);
+      saveSettings();
+      if(key === "danmakuSize" && activeDanmaku) activeDanmaku.resize();
+    };
+  };
+  bind("#dmSpeed", "danmakuSpeed", v => v + "x", "#dmSpeedVal");
+  bind("#dmOpacity", "danmakuOpacity", v => Math.round(v * 100) + "%", "#dmOpacityVal");
+  bind("#dmSize", "danmakuSize", v => v + "x", "#dmSizeVal");
+  $("#dmNg", root).onchange = e => { settings.ngWords = e.target.value; saveSettings(); toast("NGワードを保存した"); };
+}
+function chatModeBar(){
+  const modes = [["danmaku","弾幕"],["chat","チャット欄"],["both","両方"],["none","なし"]];
+  return `<div class="seg" id="chatModeSeg">${modes.map(([k,label]) =>
+    `<button data-mode="${k}" class="${settings.chatMode === k ? "on" : ""}">${label}</button>`).join("")}</div>`;
+}
+
+/* ---------- ライブ視聴 ---------- */
+async function viewWatch(main, params){
+  const login = (params.get("login") || "").toLowerCase();
+  if(!login){ location.hash = "#/"; return; }
+  main.innerHTML = `<div class="watch-layout">
+    <div>
+      <div class="player-shell" id="playerShell">
+        <iframe src="https://player.twitch.tv/?channel=${encodeURIComponent(login)}&parent=${encodeURIComponent(parentHost())}&autoplay=true"
+          allowfullscreen allow="autoplay; fullscreen"></iframe>
+        <canvas id="danmakuCanvas"></canvas>
+        <div class="danmaku-status" id="dmStatus"></div>
+      </div>
+      <div class="mode-bar">
+        ${chatModeBar()}
+        <button class="btn" id="dmSetBtn">${ICONS.gear}弾幕設定</button>
+        <span class="source-note" id="dmCount"></span>
+      </div>
+      ${danmakuSettingsPanel()}
+      <div id="watchInfo"><div class="loading-row"><div class="spinner"></div>配信情報を取得中…</div></div>
+    </div>
+    <div id="watchSide"></div>
+  </div>
+  <div id="watchRelated"></div>`;
+
+  const canvas = $("#danmakuCanvas");
+  activeDanmaku = new Danmaku(canvas);
+  activeDanmaku.start();
+  bindDanmakuSettings(main);
+  $("#dmSetBtn").onclick = () => $("#dmPanel").classList.toggle("show");
+
+  const statusEl = $("#dmStatus");
+  let received = 0;
+  const chatLogItems = [];
+  function renderSide(){
+    const side = $("#watchSide");
+    const mode = settings.chatMode;
+    canvas.style.display = (mode === "danmaku" || mode === "both") ? "" : "none";
+    statusEl.classList.toggle("show", mode === "danmaku" || mode === "both");
+    if(mode === "chat"){
+      side.innerHTML = `<iframe class="chat-frame" title="チャット"
+        src="https://www.twitch.tv/embed/${encodeURIComponent(login)}/chat?parent=${encodeURIComponent(parentHost())}&darkpopout"></iframe>`;
+    }else if(mode === "both"){
+      side.innerHTML = `<div class="side-panel"><h3>チャット（受信ログ）</h3>
+        <div class="chat-log" id="chatLog"></div></div>`;
+      paintChatLog();
+    }else{
+      side.innerHTML = `<div class="side-panel"><h3>チャット</h3>
+        <div style="color:var(--muted);font-size:13px;line-height:1.8">
+        ${mode === "danmaku" ? "コメントは画面に流れてるよ。投稿したい時は「チャット欄」に切り替えてね（Twitchログインが必要）。"
+                              : "チャット表示オフ中。上の切り替えで戻せる。"}</div></div>`;
+    }
+    $$("#chatModeSeg button").forEach(b =>
+      b.classList.toggle("on", b.dataset.mode === settings.chatMode));
+  }
+  function paintChatLog(){
+    const log = $("#chatLog"); if(!log) return;
+    log.innerHTML = chatLogItems.slice(-80).map(m =>
+      `<div class="cl-item"><span class="cl-name" style="color:${esc(m.color || "#bf94ff")}">${esc(m.name)}</span> ${esc(m.text)}</div>`).join("");
+    log.scrollTop = log.scrollHeight;
+  }
+  $$("#chatModeSeg button").forEach(b => b.onclick = () => {
+    settings.chatMode = b.dataset.mode; saveSettings(); renderSide();
+  });
+  renderSide();
+
+  activeChat = new LiveChat(login, msg => {
+    received++;
+    if(activeDanmaku) activeDanmaku.push(msg.text, msg.color);
+    chatLogItems.push(msg);
+    if(chatLogItems.length > 200) chatLogItems.splice(0, 100);
+    if(settings.chatMode === "both" && received % 3 === 0) paintChatLog();
+    if(received % 10 === 0){
+      const c = $("#dmCount");
+      if(c) c.textContent = `チャット受信 ${received.toLocaleString()}件`;
+    }
+  }, st => { statusEl.textContent = st; });
+  activeChat.connect();
+
+  async function loadInfo(){
+    try{
+      const ch = await apiGet("/api/channel/" + encodeURIComponent(login));
+      const s = ch.stream;
+      pushHistory({kind:"live", login, title:s ? s.title : ch.displayName,
+                   thumb:s ? s.thumbnail : ch.avatar, name:ch.displayName});
+      $("#watchInfo").innerHTML = `
+        <div class="watch-title">${s ? esc(s.title) : esc(ch.displayName) + "（今はオフライン）"}</div>
+        <div class="watch-meta">${s
+          ? `<span class="pill-live">LIVE</span> 視聴者 <b>${fmtNum(s.viewers)}人</b>
+             ${s.game ? ` ・ <a href="#/category?id=${encodeURIComponent(s.gameId)}&name=${encodeURIComponent(s.game)}" style="color:var(--accent2)">${esc(s.game)}</a>` : ""}
+             ${s.startedAt ? " ・ " + fmtElapsed(s.startedAt) + "経過" : ""}`
+          : "配信が始まったらここでそのまま見れる。アーカイブはチャンネルページから。"}
+          <br><span style="font-size:12px">再生は公式埋め込み（広告は消せない）/ データ取得: ${esc(ch.source || "")}</span></div>
+        <div class="owner-row">
+          <img class="av" src="${esc(ch.avatar)}" alt="" data-channel="${esc(login)}" onerror="this.style.visibility='hidden'">
+          <div>
+            <div class="owner-name" data-channel="${esc(login)}">${esc(ch.displayName)}</div>
+            <div class="owner-sub">${esc(login)}${ch.followers != null ? " ・ フォロワー " + fmtNum(ch.followers) + "人" : ""}</div>
+          </div>
+          <div class="action-row">
+            <button class="btn ${isFav(login) ? "on" : ""}" id="favBtn">${ICONS.heart}${isFav(login) ? "お気に入り済み" : "お気に入り"}</button>
+            <button class="btn" id="multiBtn">${ICONS.multi}マルチに追加</button>
+            <button class="btn" id="chanBtn">チャンネル</button>
+          </div>
+        </div>
+        ${s && s.tags && s.tags.length ? `<div class="tag-row" style="margin-top:14px">${s.tags.map(t => `<span class="tag">${esc(t)}</span>`).join("")}</div>` : ""}
+        ${ch.description ? `<div class="desc-box">${esc(ch.description)}</div>` : ""}`;
+      bindCards($("#watchInfo"));
+      $("#favBtn").onclick = () => { toggleFav(ch); loadInfo(); };
+      $("#multiBtn").onclick = () => addToMulti(login);
+      $("#chanBtn").onclick = () => { location.hash = "#/channel?login=" + encodeURIComponent(login); };
+      loadRelated(s);
+    }catch(e){
+      $("#watchInfo").innerHTML = errorBox(e.message, "watchRetry");
+      bindRetry("watchRetry", loadInfo);
+    }
+  }
+  async function loadRelated(s){
+    try{
+      const data = await apiGet("/api/streams");
+      const items = data.items.filter(x => x.login !== login).slice(0, 8);
+      if(!items.length) return;
+      $("#watchRelated").innerHTML =
+        `<h2 class="sec-title">おすすめの日本語配信</h2>
+         <div class="grid">${items.map(streamCard).join("")}</div>`;
+      bindCards($("#watchRelated"));
+    }catch(e){}
+  }
+  loadInfo();
+  // 視聴者数などを定期更新
+  activeTimers.push(setInterval(() => {
+    if(location.hash.includes("/watch")) loadInfo();
+  }, 90000));
+}
+function addToMulti(login){
+  if(multiList.includes(login)){ toast("もうマルチに入ってる"); location.hash = "#/multi"; return; }
+  if(multiList.length >= 4){ toast("マルチは4配信まで。どれか外してね"); location.hash = "#/multi"; return; }
+  multiList.push(login);
+  store.set("multi", multiList);
+  toast("マルチに追加した（" + multiList.length + "/4）");
+}
+
+/* ---------- チャンネル ---------- */
+async function viewChannel(main, params){
+  const login = (params.get("login") || "").toLowerCase();
+  const tab = params.get("tab") || "vods";
+  const period = params.get("period") || "week";
+  if(!login){ location.hash = "#/"; return; }
+  main.innerHTML = `<div id="chanHead"><div class="loading-row"><div class="spinner"></div>チャンネル情報を取得中…</div></div>
+    <div class="toolbar">
+      <div class="seg" id="chanTabs">
+        <button data-tab="vods" class="${tab === "vods" ? "on" : ""}">アーカイブ（VOD）</button>
+        <button data-tab="clips" class="${tab === "clips" ? "on" : ""}">クリップ</button>
+      </div>
+      ${tab === "clips" ? `<div class="seg" id="clipPeriods">
+        ${[["day","24時間"],["week","1週間"],["month","1ヶ月"],["all","全期間"]].map(([k,l]) =>
+          `<button data-period="${k}" class="${period === k ? "on" : ""}">${l}</button>`).join("")}
+      </div>` : ""}
+    </div>
+    <div id="chanBody">${skeletonGrid(8)}</div>
+    <div class="more-row"><button class="btn" id="chanMore" style="display:none">もっと見る</button></div>`;
+  $$("#chanTabs button").forEach(b => b.onclick = () => {
+    location.hash = `#/channel?login=${encodeURIComponent(login)}&tab=${b.dataset.tab}`;
+  });
+  $$("#clipPeriods button").forEach(b => b.onclick = () => {
+    location.hash = `#/channel?login=${encodeURIComponent(login)}&tab=clips&period=${b.dataset.period}`;
+  });
+
+  async function loadHead(){
+    try{
+      const ch = await apiGet("/api/channel/" + encodeURIComponent(login));
+      const s = ch.stream;
+      $("#chanHead").innerHTML = `<div class="chan-head">
+        <div class="chan-banner" ${ch.banner ? `style="background-image:url('${esc(ch.banner)}')"` : ""}></div>
+        <div class="chan-head-body">
+          <img class="av" src="${esc(ch.avatar)}" alt="" onerror="this.style.visibility='hidden'">
+          <div class="chan-head-info">
+            <h1>${esc(ch.displayName)}
+              ${s ? '<span class="pill-live">LIVE</span>' : '<span class="pill-off">オフライン</span>'}</h1>
+            <div class="ch-meta">${esc(login)}${ch.followers != null ? " ・ フォロワー " + fmtNum(ch.followers) + "人" : ""}
+              ${s ? `<br>${esc(s.title)}<br>視聴者 ${fmtNum(s.viewers)}人${s.game ? " ・ " + esc(s.game) : ""}` : ""}
+              ${ch.description ? `<br>${esc(ch.description)}` : ""}</div>
+          </div>
+          <div class="action-row" style="padding-top:48px">
+            ${s ? `<button class="btn accent" id="watchNowBtn">${ICONS.play}配信を見る</button>` : ""}
+            <button class="btn ${isFav(login) ? "on" : ""}" id="favBtn">${ICONS.heart}${isFav(login) ? "お気に入り済み" : "お気に入り"}</button>
+            <button class="btn" id="multiBtn">${ICONS.multi}マルチに追加</button>
+          </div>
+        </div>
+      </div>`;
+      const wb = $("#watchNowBtn");
+      if(wb) wb.onclick = () => { location.hash = "#/watch?login=" + encodeURIComponent(login); };
+      $("#favBtn").onclick = () => { toggleFav(ch); loadHead(); };
+      $("#multiBtn").onclick = () => addToMulti(login);
+    }catch(e){
+      $("#chanHead").innerHTML = errorBox(e.message, "chanRetry");
+      bindRetry("chanRetry", loadHead);
+    }
+  }
+  let cursor = "";
+  async function loadBody(){
+    try{
+      const path = tab === "clips"
+        ? `/api/channel/${encodeURIComponent(login)}/clips?period=${period}`
+        : `/api/channel/${encodeURIComponent(login)}/videos`;
+      const data = await apiGet(path);
+      const items = data.items || [];
+      $("#chanBody").innerHTML = items.length
+        ? `<div class="grid">${items.map(tab === "clips" ? clipCard : vodCard).join("")}</div>
+           <div class="source-note">データ取得: ${esc(data.source || "")}${tab === "clips" ? "（再生数順）" : ""}</div>`
+        : `<div class="empty-box">${tab === "clips" ? "この期間のクリップはないみたい。" : "アーカイブが見つからなかった（保存オフの可能性）。"}</div>`;
+      bindCards($("#chanBody"));
+      cursor = data.cursor || "";
+      $("#chanMore").style.display = data.hasNext ? "" : "none";
+    }catch(e){
+      $("#chanBody").innerHTML = errorBox(e.message, "chanBodyRetry");
+      bindRetry("chanBodyRetry", loadBody);
+    }
+  }
+  $("#chanMore").onclick = async () => {
+    const btn = $("#chanMore"); btn.disabled = true; btn.textContent = "読み込み中…";
+    try{
+      const path = (tab === "clips"
+        ? `/api/channel/${encodeURIComponent(login)}/clips?period=${period}&cursor=`
+        : `/api/channel/${encodeURIComponent(login)}/videos?cursor=`) + encodeURIComponent(cursor);
+      const data = await apiGet(path);
+      const grid = $("#chanBody .grid");
+      if(grid){
+        grid.insertAdjacentHTML("beforeend",
+          data.items.map(tab === "clips" ? clipCard : vodCard).join(""));
+        bindCards(grid);
+      }
+      cursor = data.cursor || "";
+      btn.style.display = data.hasNext ? "" : "none";
+    }catch(e){ toast(e.message); }
+    btn.disabled = false; btn.textContent = "もっと見る";
+  };
+  loadHead(); loadBody();
+}
+
+/* ---------- VOD視聴（チャットリプレイ弾幕＋ヒートマップ） ---------- */
+function loadTwitchPlayerScript(){
+  return new Promise((resolve, reject) => {
+    if(window.Twitch && window.Twitch.Player) return resolve();
+    const s = document.createElement("script");
+    s.src = "https://player.twitch.tv/js/embed/v1.js";
+    s.onload = () => resolve();
+    s.onerror = () => reject(new Error("プレイヤースクリプト読み込み失敗"));
+    document.head.appendChild(s);
+  });
+}
+async function viewVod(main, params){
+  const id = params.get("id") || "";
+  if(!/^\d+$/.test(id)){ location.hash = "#/"; return; }
+  main.innerHTML = `<div class="watch-layout">
+    <div>
+      <div class="player-shell" id="playerShell">
+        <div class="tw-embed" id="twEmbed"></div>
+        <canvas id="danmakuCanvas"></canvas>
+        <div class="danmaku-status" id="dmStatus">チャットリプレイ準備中…</div>
+      </div>
+      <div class="mode-bar">
+        <button class="btn on" id="replayToggle">${ICONS.danmaku}チャットリプレイ弾幕</button>
+        <button class="btn" id="dmSetBtn">${ICONS.gear}弾幕設定</button>
+        <span class="source-note" id="replayNote"></span>
+      </div>
+      ${danmakuSettingsPanel()}
+      <div class="heat-wrap" id="heatWrap" style="display:none">
+        <h3>${ICONS.fire}コメント密度ヒートマップ <small>クリックでその時刻へジャンプ（サンプリング推定）</small></h3>
+        <canvas id="heatCanvas" width="960" height="84"></canvas>
+        <div class="heat-times"><span>0:00</span><span id="heatMid"></span><span id="heatEnd"></span></div>
+        <div class="top-moments" id="topMoments"></div>
+      </div>
+      <div id="vodInfo"><div class="loading-row"><div class="spinner"></div>VOD情報を取得中…</div></div>
+    </div>
+    <div>
+      <div class="side-panel"><h3>チャットリプレイ</h3>
+        <div class="chat-log" id="replayLog" style="height:520px">
+          <div style="color:var(--muted)">再生位置に合わせてコメントが流れるよ。</div>
+        </div>
+      </div>
+    </div>
+  </div>`;
+
+  const canvas = $("#danmakuCanvas");
+  activeDanmaku = new Danmaku(canvas);
+  activeDanmaku.start();
+  bindDanmakuSettings(main);
+  $("#dmSetBtn").onclick = () => $("#dmPanel").classList.toggle("show");
+  const statusEl = $("#dmStatus");
+  statusEl.classList.add("show");
+
+  let player = null;
+  let replayOn = settings.danmaku;
+  let duration = 0;
+  const buffer = new Map();       // id -> comment
+  let coveredTo = -1;             // この秒数までは取得済み
+  let fetching = false;
+  let replayFailed = false;
+  let lastSpawnedAt = -1;
+
+  function setReplayBtn(){
+    $("#replayToggle").classList.toggle("on", replayOn);
+    canvas.style.display = replayOn ? "" : "none";
+    statusEl.style.display = replayOn ? "" : "none";
+  }
+  $("#replayToggle").onclick = () => {
+    replayOn = !replayOn;
+    settings.danmaku = replayOn; saveSettings();
+    const on = $("#dmOn"); if(on) on.checked = replayOn;
+    if(!replayOn && activeDanmaku) activeDanmaku.clear();
+    setReplayBtn();
+  };
+  setReplayBtn();
+
+  async function fetchWindow(offset){
+    if(fetching || replayFailed) return;
+    fetching = true;
+    try{
+      const data = await apiGet(`/api/video/${id}/comments?offset=${Math.max(0, Math.floor(offset))}`);
+      for(const c of data.comments) buffer.set(c.id || (c.offset + ":" + c.text), c);
+      coveredTo = Math.max(coveredTo, data.to);
+      statusEl.textContent = `チャットリプレイ取得中（${buffer.size.toLocaleString()}件）`;
+      const note = $("#replayNote");
+      if(!note.dataset.locked) note.textContent = "取得: " + (data.source || "");
+    }catch(e){
+      replayFailed = true;
+      statusEl.textContent = "チャットリプレイ取得不可";
+      $("#replayNote").textContent = e.message;
+      $("#replayLog").innerHTML =
+        `<div style="color:var(--muted);line-height:1.8">チャットリプレイを取得できなかった。<br>${esc(e.message)}<br>映像自体はそのまま見れるよ。</div>`;
+    }finally{ fetching = false; }
+  }
+
+  function spawnDue(now){
+    if(!replayOn || replayFailed) return;
+    const due = [];
+    for(const c of buffer.values()){
+      if(c.offset > lastSpawnedAt && c.offset <= now + 0.2) due.push(c);
+    }
+    due.sort((a,b) => a.offset - b.offset);
+    const log = $("#replayLog");
+    for(const c of due.slice(-40)){
+      if(activeDanmaku) activeDanmaku.push(c.text, c.color);
+    }
+    if(due.length && log){
+      const html = due.slice(-30).map(c =>
+        `<div class="cl-item"><span style="color:var(--muted);font-size:11px">${fmtDur(c.offset)}</span>
+         <span class="cl-name" style="color:${esc(c.color || "#bf94ff")}">${esc(c.name)}</span> ${esc(c.text)}</div>`).join("");
+      if(log.dataset.started) log.insertAdjacentHTML("beforeend", html);
+      else { log.innerHTML = html; log.dataset.started = "1"; }
+      while(log.children.length > 120) log.removeChild(log.firstChild);
+      log.scrollTop = log.scrollHeight;
+    }
+    if(due.length) lastSpawnedAt = Math.max(lastSpawnedAt, due[due.length - 1].offset);
+  }
+
+  // 再生位置ポーリング（Player JS API）
+  activeTimers.push(setInterval(() => {
+    if(!player || typeof player.getCurrentTime !== "function") return;
+    let now;
+    try{ now = player.getCurrentTime(); }catch(e){ return; }
+    if(now == null || isNaN(now)) return;
+    if(now < lastSpawnedAt - 3){ // 巻き戻し
+      lastSpawnedAt = now - 1;
+      if(activeDanmaku) activeDanmaku.clear();
+    }
+    if(now > coveredTo - 12 && !replayFailed){
+      fetchWindow(Math.max(now - 2, coveredTo > 0 ? coveredTo - 2 : now));
+    }
+    spawnDue(now);
+    drawHeatPlayhead(now);
+  }, 400));
+
+  let heat = null;
+  function drawHeatPlayhead(now){
+    if(!heat) return;
+    const c = $("#heatCanvas"); if(!c) return;
+    const ctx = c.getContext("2d");
+    drawHeatBase(ctx, c);
+    if(duration > 0){
+      const x = (now / duration) * c.width;
+      ctx.fillStyle = "#fff";
+      ctx.fillRect(x - 1.5, 0, 3, c.height);
+    }
+  }
+  function drawHeatBase(ctx, c){
+    ctx.clearRect(0, 0, c.width, c.height);
+    const n = heat.buckets.length;
+    const bw = c.width / n;
+    for(let i = 0; i < n; i++){
+      const v = heat.max ? heat.buckets[i] / heat.max : 0;
+      const h = Math.max(3, v * (c.height - 8));
+      const grad = ctx.createLinearGradient(0, c.height - h, 0, c.height);
+      grad.addColorStop(0, v > 0.75 ? "#ff5a3c" : "#bf94ff");
+      grad.addColorStop(1, "#5e2b97");
+      ctx.fillStyle = grad;
+      ctx.fillRect(i * bw + 1, c.height - h, bw - 2, h);
+    }
+  }
+  async function loadHeatmap(){
+    try{
+      heat = await apiGet(`/api/video/${id}/heatmap?duration=${duration || 0}`);
+      if(!heat.buckets || !heat.buckets.some(v => v > 0)){
+        $("#replayNote").textContent += " / ヒートマップ: コメントが少なすぎて作れなかった";
+        return;
+      }
+      $("#heatWrap").style.display = "";
+      $("#heatMid").textContent = fmtDur(heat.duration / 2);
+      $("#heatEnd").textContent = fmtDur(heat.duration);
+      const c = $("#heatCanvas");
+      drawHeatBase(c.getContext("2d"), c);
+      c.onclick = e => {
+        const r = c.getBoundingClientRect();
+        const ratio = (e.clientX - r.left) / r.width;
+        seekTo(ratio * heat.duration);
+      };
+      $("#topMoments").innerHTML = `<span style="font-weight:900;font-size:13px">盛り上がり:</span>` +
+        heat.top.map(t =>
+          `<button class="chip" data-seek="${t.at}">${ICONS.fire} ${fmtDur(t.at)}（約${fmtNum(t.count)}件）</button>`).join("");
+      $$("#topMoments [data-seek]").forEach(b => b.onclick = () => seekTo(Number(b.dataset.seek)));
+    }catch(e){
+      $("#replayNote").textContent += " / ヒートマップ取得失敗: " + e.message;
+    }
+  }
+  function seekTo(sec){
+    sec = Math.max(0, Math.floor(sec));
+    lastSpawnedAt = sec - 1;
+    coveredTo = Math.min(coveredTo, sec);
+    if(activeDanmaku) activeDanmaku.clear();
+    fetchWindow(sec);
+    if(player && typeof player.seek === "function"){
+      try{ player.seek(sec); player.play(); }catch(e){}
+    }else{
+      toast("プレイヤーがシークに対応してない環境みたい");
+    }
+  }
+
+  async function loadInfo(){
+    try{
+      const data = await apiGet("/api/video/" + id);
+      const v = data.item;
+      duration = v.duration || 0;
+      pushHistory({kind:"vod", id, title:v.title, thumb:v.thumbnail, name:v.ownerName});
+      $("#vodInfo").innerHTML = `
+        <div class="watch-title">${esc(v.title)}</div>
+        <div class="watch-meta">再生 <b>${fmtNum(v.views)}回</b> ・ ${fmtDate(v.publishedAt)}
+          ${v.duration ? " ・ " + fmtDur(v.duration) : ""}${v.game ? " ・ " + esc(v.game) : ""}
+          <br><span style="font-size:12px">再生は公式埋め込み / データ取得: ${esc(data.source || "")}</span></div>
+        <div class="owner-row">
+          <img class="av" src="${esc(v.ownerAvatar || "")}" alt="" data-channel="${esc(v.ownerLogin)}" onerror="this.style.visibility='hidden'">
+          <div>
+            <div class="owner-name" data-channel="${esc(v.ownerLogin)}">${esc(v.ownerName)}</div>
+            <div class="owner-sub">${esc(v.ownerLogin)}</div>
+          </div>
+          <div class="action-row">
+            <button class="btn" id="chanBtn">チャンネル</button>
+          </div>
+        </div>`;
+      bindCards($("#vodInfo"));
+      $("#chanBtn").onclick = () => { location.hash = "#/channel?login=" + encodeURIComponent(v.ownerLogin); };
+      loadHeatmap();
+    }catch(e){
+      $("#vodInfo").innerHTML = errorBox(e.message, "vodRetry");
+      bindRetry("vodRetry", loadInfo);
+    }
+  }
+
+  // プレイヤー設置（JS API優先、失敗したらiframe）
+  try{
+    await loadTwitchPlayerScript();
+    player = new window.Twitch.Player("twEmbed", {
+      video: id, parent: [parentHost()], autoplay: true, muted: false,
+    });
+    window.__vodPlayer = player;
+  }catch(e){
+    $("#twEmbed").innerHTML =
+      `<iframe src="https://player.twitch.tv/?video=v${id}&parent=${encodeURIComponent(parentHost())}&autoplay=true"
+         allowfullscreen allow="autoplay; fullscreen" style="width:100%;height:100%;border:none"></iframe>`;
+    const note = $("#replayNote");
+    note.dataset.locked = "1";
+    note.textContent = "プレイヤーJS APIが使えないため、弾幕同期とシークは制限される（映像は見れる）";
+  }
+  fetchWindow(0);
+  loadInfo();
+}
+
+/* ---------- クリップ視聴 ---------- */
+async function viewClip(main, params){
+  const slug = params.get("slug") || "";
+  if(!slug){ location.hash = "#/"; return; }
+  main.innerHTML = `<div class="watch-layout">
+    <div>
+      <div class="player-shell">
+        <iframe src="https://clips.twitch.tv/embed?clip=${encodeURIComponent(slug)}&parent=${encodeURIComponent(parentHost())}&autoplay=true"
+          allowfullscreen allow="autoplay; fullscreen"></iframe>
+      </div>
+      <div id="clipInfo"><div class="loading-row"><div class="spinner"></div>クリップ情報を取得中…</div></div>
+    </div>
+    <div id="clipSide">
+      <div class="side-panel"><h3>クリップについて</h3>
+        <div style="color:var(--muted);font-size:13px;line-height:1.8">
+        再生は公式埋め込み。元の配信や他のクリップはチャンネルページから見れるよ。</div></div>
+    </div>
+  </div>`;
+  async function loadInfo(){
+    try{
+      const data = await apiGet("/api/clip/" + encodeURIComponent(slug));
+      const c = data.item;
+      pushHistory({kind:"clip", slug, title:c.title, thumb:c.thumbnail, name:c.ownerName});
+      $("#clipInfo").innerHTML = `
+        <div class="watch-title">${esc(c.title)}</div>
+        <div class="watch-meta">再生 <b>${fmtNum(c.views)}回</b> ・ ${fmtDate(c.createdAt)}
+          ${c.duration ? " ・ " + fmtDur(c.duration) : ""}${c.game ? " ・ " + esc(c.game) : ""}
+          ${c.curator ? " ・ 作成 " + esc(c.curator) : ""}
+          <br><span style="font-size:12px">データ取得: ${esc(data.source || "")}</span></div>
+        <div class="owner-row">
+          <img class="av" src="${esc(c.ownerAvatar || "")}" alt="" data-channel="${esc(c.ownerLogin)}" onerror="this.style.visibility='hidden'">
+          <div>
+            <div class="owner-name" data-channel="${esc(c.ownerLogin)}">${esc(c.ownerName)}</div>
+            <div class="owner-sub">${esc(c.ownerLogin)}</div>
+          </div>
+          <div class="action-row">
+            <button class="btn" id="watchLiveBtn">${ICONS.play}配信を見る</button>
+            <button class="btn" id="chanBtn">チャンネル</button>
+          </div>
+        </div>`;
+      bindCards($("#clipInfo"));
+      $("#watchLiveBtn").onclick = () => { location.hash = "#/watch?login=" + encodeURIComponent(c.ownerLogin); };
+      $("#chanBtn").onclick = () => { location.hash = "#/channel?login=" + encodeURIComponent(c.ownerLogin); };
+      loadMoreClips(c.ownerLogin);
+    }catch(e){
+      $("#clipInfo").innerHTML = errorBox(e.message, "clipRetry");
+      bindRetry("clipRetry", loadInfo);
+    }
+  }
+  async function loadMoreClips(login){
+    if(!login) return;
+    try{
+      const data = await apiGet(`/api/channel/${encodeURIComponent(login)}/clips?period=week`);
+      const items = data.items.filter(x => x.slug !== slug).slice(0, 6);
+      if(!items.length) return;
+      $("#clipSide").innerHTML =
+        `<h2 class="sec-title" style="margin-top:0;font-size:16px">この配信者の人気クリップ</h2>
+         <div style="display:flex;flex-direction:column;gap:16px;margin-top:14px">
+           ${items.map(clipCard).join("")}</div>`;
+      bindCards($("#clipSide"));
+    }catch(e){}
+  }
+  loadInfo();
+}
+
+/* ---------- マルチ視聴 ---------- */
+function viewMulti(main){
+  let audioLogin = multiList[0] || "";
+  function render(){
+    main.innerHTML = `<h1 class="page-title">マルチ視聴 <small style="color:var(--muted);font-size:13px">${multiList.length}/4配信</small></h1>
+      <div class="source-note">音声は1配信だけONにできる（切り替えるとそのプレイヤーが読み直される）。弾幕はマルチでは出ないよ。</div>
+      <div class="multi-add">
+        <input id="multiInput" type="text" placeholder="ログイン名を入力（例: kato_junichi0817）">
+        <button class="btn accent" id="multiAddBtn">${ICONS.plus}追加</button>
+        <span id="multiQuick"></span>
+      </div>
+      <div id="multiBody"></div>`;
+    const quick = $("#multiQuick");
+    const candidates = dorokusaCache.filter(m => m.stream && !multiList.includes(m.login));
+    quick.innerHTML = candidates.map(m =>
+      `<button class="chip" data-quick="${esc(m.login)}">+ ${esc(m.label || m.displayName)}（LIVE）</button>`).join(" ");
+    $$("[data-quick]", quick).forEach(b => b.onclick = () => {
+      addToMulti(b.dataset.quick); render();
+    });
+    $("#multiAddBtn").onclick = () => {
+      const v = $("#multiInput").value.trim().toLowerCase()
+        .replace(/^https?:\/\/(www\.)?twitch\.tv\//, "").replace(/\/.*$/, "");
+      if(!/^[a-z0-9_]{1,30}$/.test(v)){ toast("ログイン名の形が違うみたい"); return; }
+      addToMulti(v); render();
+    };
+    $("#multiInput").addEventListener("keydown", e => {
+      if(e.key === "Enter") $("#multiAddBtn").click();
+    });
+    const body = $("#multiBody");
+    if(!multiList.length){
+      body.innerHTML = `<div class="empty-box">まだ何も入ってない。<br>
+        配信ページの「マルチに追加」か、上の入力から追加してね。</div>`;
+      return;
+    }
+    if(!multiList.includes(audioLogin)) audioLogin = multiList[0];
+    body.innerHTML = `<div class="multi-grid ${multiList.length === 1 ? "single" : ""}">${
+      multiList.map(login => `
+      <div class="multi-cell">
+        <div class="player-shell">
+          <iframe src="https://player.twitch.tv/?channel=${encodeURIComponent(login)}&parent=${encodeURIComponent(parentHost())}&autoplay=true&muted=${login === audioLogin ? "false" : "true"}"
+            allowfullscreen allow="autoplay; fullscreen"></iframe>
+        </div>
+        <div class="multi-bar">
+          <span class="mb-name">${esc(login)}</span>
+          <button class="btn ${login === audioLogin ? "on" : ""}" data-audio="${esc(login)}">
+            ${login === audioLogin ? ICONS.vol + "音声ON" : ICONS.volOff + "音声を出す"}</button>
+          <button class="icon-btn" data-remove="${esc(login)}" aria-label="外す">${ICONS.x}</button>
+        </div>
+      </div>`).join("")}</div>`;
+    $$("[data-audio]", body).forEach(b => b.onclick = () => {
+      audioLogin = b.dataset.audio; render();
+    });
+    $$("[data-remove]", body).forEach(b => b.onclick = () => {
+      multiList = multiList.filter(l => l !== b.dataset.remove);
+      store.set("multi", multiList);
+      render();
+    });
+  }
+  render();
+  if(!dorokusaCache.length) refreshSidebarMembers().then(() => {
+    if(currentRoute().path === "/multi") render();
+  });
+}
+
+/* ---------- お気に入り / 履歴 / 設定 ---------- */
+async function viewFavorites(main){
+  main.innerHTML = `<h1 class="page-title">お気に入り配信者</h1>
+    <div id="favBody">${favorites.length
+      ? '<div class="loading-row"><div class="spinner"></div>ライブ判定中…</div>'
+      : '<div class="empty-box">まだお気に入りがない。<br>配信ページやチャンネルページの「お気に入り」から追加できるよ。</div>'}</div>`;
+  if(!favorites.length) return;
+  try{
+    const data = await apiGet("/api/users?logins=" +
+      encodeURIComponent(favorites.map(f => f.login).join(",")));
+    const items = data.items.map(u => Object.assign({}, u,
+      {label:(favorites.find(f => f.login === u.login) || {}).displayName || u.displayName}));
+    items.sort((a,b) => (b.stream ? (b.stream.viewers || 0) : -1) -
+                        (a.stream ? (a.stream.viewers || 0) : -1));
+    $("#favBody").innerHTML =
+      `<div class="member-row" style="flex-wrap:wrap;overflow:visible">${items.map(memberCard).join("")}</div>
+       <div class="source-note">データ取得: ${esc(data.source || "")}</div>`;
+    bindCards($("#favBody"));
+  }catch(e){
+    $("#favBody").innerHTML = errorBox(e.message, "favRetry");
+    bindRetry("favRetry", () => viewFavorites(main));
+  }
+}
+function viewHistory(main){
+  main.innerHTML = `<h1 class="page-title">履歴</h1>
+    ${historyList.length ? `<div class="toolbar"><button class="btn" id="clearHist">履歴を全部消す</button></div>
+    <div class="grid">${historyList.map(h => `
+      <div class="card" data-hist="${esc(h.kind)}" data-key="${esc(h.login || h.id || h.slug || "")}" tabindex="0">
+        <div class="thumb-wrap"><img src="${esc(h.thumb || "")}" alt="" loading="lazy" onerror="this.style.opacity=0">
+          ${h.kind === "live" ? '<span class="badge-live">配信</span>' :
+            `<span class="dur">${h.kind === "vod" ? "VOD" : "クリップ"}</span>`}</div>
+        <div class="card-title" style="margin-top:10px">${esc(h.title || "")}</div>
+        <div class="card-meta"><b>${esc(h.name || "")}</b> ・ ${fmtDate(new Date(h.at).toISOString())}</div>
+      </div>`).join("")}</div>`
+    : `<div class="empty-box">まだ履歴がない。配信やVODを見るとここに残るよ。</div>`}`;
+  const clear = $("#clearHist");
+  if(clear) clear.onclick = () => {
+    historyList = []; store.set("history", historyList); viewHistory(main);
+  };
+  $$("[data-hist]", main).forEach(el => el.onclick = () => {
+    const k = el.dataset.key;
+    location.hash = el.dataset.hist === "live" ? "#/watch?login=" + encodeURIComponent(k)
+      : el.dataset.hist === "vod" ? "#/vod?id=" + encodeURIComponent(k)
+      : "#/clip?slug=" + encodeURIComponent(k);
+  });
+}
+function viewSettings(main){
+  main.innerHTML = `<h1 class="page-title">設定</h1>
+    <div class="set-panel show" style="max-width:680px">
+      <h3>表示</h3>
+      <div class="set-row"><label>テーマ</label>
+        <div class="seg" id="themeSeg">
+          <button data-theme="dark" class="${settings.theme === "dark" ? "on" : ""}">ダーク</button>
+          <button data-theme="light" class="${settings.theme === "light" ? "on" : ""}">ライト</button>
+        </div></div>
+      <div class="set-row"><label>チャットの既定表示</label>
+        <div class="seg" id="chatSeg">
+          ${[["danmaku","弾幕"],["chat","チャット欄"],["both","両方"],["none","なし"]].map(([k,l]) =>
+            `<button data-mode="${k}" class="${settings.chatMode === k ? "on" : ""}">${l}</button>`).join("")}
+        </div></div>
+    </div>
+    <div style="max-width:680px">${danmakuSettingsPanel()}</div>
+    <div class="set-panel show" style="max-width:680px">
+      <h3>データ取得</h3>
+      <div style="color:var(--muted);font-size:13px;line-height:1.9">
+        現在: <b style="color:var(--text)">${helixMode ? "公式Helix API" : "キー無し（公開GraphQLフォールバック）"}</b><br>
+        ${helixMode ? "Twitch開発者登録のキーが設定されてる。"
+          : "キー無しでも配信一覧・検索・VOD・クリップ・チャットリプレイは動く。公式Helix APIに切り替えるには、Renderの環境変数に TWITCH_CLIENT_ID / TWITCH_CLIENT_SECRET を登録してね（手順はREADME）。"}
+      </div>
+    </div>
+    <div class="toolbar" style="max-width:680px">
+      <button class="btn" id="logoutBtn">ログアウト</button>
+    </div>`;
+  $("#dmPanel").classList.add("show");
+  bindDanmakuSettings(main);
+  $$("#themeSeg button").forEach(b => b.onclick = () => {
+    settings.theme = b.dataset.theme; saveSettings(); viewSettings(main);
+  });
+  $$("#chatSeg button").forEach(b => b.onclick = () => {
+    settings.chatMode = b.dataset.mode; saveSettings(); viewSettings(main);
+  });
+  $("#logoutBtn").onclick = logout;
+}
+
+/* ---------- ルーター / 起動 ---------- */
+function route(){
+  teardownView();
+  const {path, params} = currentRoute();
+  const main = $("#main");
+  navOn();
+  window.scrollTo(0, 0);
+  if(path === "/" || path === "") viewHome(main);
+  else if(path === "/categories") viewCategories(main);
+  else if(path === "/category") viewCategory(main, params);
+  else if(path === "/search") viewSearch(main, params);
+  else if(path === "/watch") viewWatch(main, params);
+  else if(path === "/channel") viewChannel(main, params);
+  else if(path === "/vod") viewVod(main, params);
+  else if(path === "/clip") viewClip(main, params);
+  else if(path === "/multi") viewMulti(main);
+  else if(path === "/favorites") viewFavorites(main);
+  else if(path === "/history") viewHistory(main);
+  else if(path === "/settings") viewSettings(main);
+  else viewHome(main);
+}
+window.addEventListener("hashchange", route);
+
+(async function boot(){
+  applyTheme();
+  setSplash(14, "INITIALIZING...");
+  const session = await checkSessionWithRetry();
+  setSplash(100, "READY", true);
+  await new Promise(r => setTimeout(r, 420));
+  $("#splash").classList.add("gone");
+  if(session.authed) enterApp();
+  else showLogin();
+})();
+</script>
+</body>
+</html>

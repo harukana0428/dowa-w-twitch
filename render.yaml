@@ -1,0 +1,25 @@
+# どわーwツイッチ — Render Blueprint
+# GitHubリポジトリのルートにこのファイルがあると、Renderの
+# 「New + → Blueprint」でそのままサービスを作成できます。
+services:
+  - type: web
+    name: dowa-w-twitch
+    runtime: python
+    plan: free
+    # 依存ライブラリなし（Python標準ライブラリのみ）なのでビルド不要
+    buildCommand: "echo 'no build needed (stdlib only)'"
+    startCommand: python3 server.py
+    healthCheckPath: /healthz
+    envVars:
+      # 共通パスワード。Renderの画面で好きな値に変更してください。
+      # sync: false = Blueprint適用時に値を入力する形になります。
+      # 前作どわーw tube / どわーwニコと同じ値を入れると、同じパスワードで入場できます。
+      - key: DOWA_PASSWORD
+        sync: false
+      # Twitch公式Helix APIのキー（任意）。無くても公開GraphQLフォールバックで動きます。
+      # 登録手順は README.md の「Helixキーの登録」を参照。
+      - key: TWITCH_CLIENT_ID
+        sync: false
+      - key: TWITCH_CLIENT_SECRET
+        sync: false
+      # PORT は Render が自動で渡すので設定不要です。
